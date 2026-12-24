@@ -30,11 +30,12 @@ def main() -> None:
     parser.add_argument("--model-config", type=Path, default=Path("configs/model.yaml"))
     parser.add_argument("--out-osz", type=Path, default=Path("outputs/generated_jack_4k.osz"))
 
-    parser.add_argument("--star-rating", type=float, default=5.8)
+    parser.add_argument("--star-rating", type=float, default=6.5)
     parser.add_argument("--jack-ratio", type=float, default=0.55, help="Target jack density style (0.3-0.9).")
-    parser.add_argument("--onset-threshold", type=float, default=None)
-    parser.add_argument("--temperature", type=float, default=0.9)
-    parser.add_argument("--top-k", type=int, default=4)
+    parser.add_argument("--onset-threshold", type=float, default=0.42)
+    parser.add_argument("--temperature", type=float, default=0.55)
+    parser.add_argument("--top-k", type=int, default=3)
+    parser.add_argument("--phrase-similarity", type=float, default=0.90)
 
     # Mode A: Fresh audio file
     parser.add_argument("--audio", type=Path, default=None)
@@ -130,6 +131,10 @@ def main() -> None:
         top_k=args.top_k,
         snap_divisors=snap_divs,
         playability_cfg=play_cfg,
+        kiai_sr_boost=float(post_cfg.get("kiai_sr_boost", 0.8)),
+        kiai_density_boost=float(post_cfg.get("kiai_density_boost", 0.70)),
+        phrase_steps=int(post_cfg.get("phrase_steps", 32)),
+        phrase_similarity=args.phrase_similarity,
         title=title,
         artist=artist,
         version=f"AI-Jack-SR{args.star_rating:.1f}",
@@ -146,6 +151,8 @@ def main() -> None:
         "offset_ms": round(offset_ms, 2),
         "raw_onset_rows": res.raw_onset_count,
         "total_notes": len(res.playability.notes),
+        "copied_phrases": res.copied_phrases,
+        "kiai_ratio": round(res.kiai_ratio, 3),
         "adjusted_rows": res.playability.adjusted_rows,
         "dropped_notes": res.playability.dropped_notes,
         "min_col_interval_ms": round(res.playability.min_col_interval_ms, 1),

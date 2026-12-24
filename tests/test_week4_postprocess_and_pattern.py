@@ -11,7 +11,14 @@ from osu_jack.models.pattern_dataset import (
     sample_random_generation_specs,
     slice_pattern_chunk,
 )
-from osu_jack.postprocess import PlayabilityConfig, enforce_playability, snap_times_to_grid
+from osu_jack.postprocess import (
+    PlayabilityConfig,
+    apply_phrase_consistency,
+    compute_energy_envelope,
+    enforce_playability,
+    mirror_4bit_state,
+    snap_times_to_grid,
+)
 
 
 def test_augment_spec_preserves_shape_and_padding() -> None:
@@ -122,3 +129,35 @@ def test_sample_random_generation_specs_diversity(tmp_path: Path) -> None:
     assert len({p["record"]["osu_hash"] for p in picked}) == 3
     assert all(4.5 <= p["star_rating"] <= 7.5 for p in picked)
     assert all(0.35 <= p["jack_ratio"] <= 0.85 for p in picked)
+
+
+def test_energy_envelope_and_phrase_mirroring() -> None:
+    # Build synthetic 96-step song: phrase 0 == phrase 2 (repeated section), phrase 1 is quiet
+    rng = np.random.default_rng(7)
+    motif = rng.normal(0.5, 0.2, size=(4, 80, 32)).astype(np.float32) + 1.0
+    quiet = np.full((4, 80, 32), -1.2, dtype=np.float32)
+    spec = np.concatenate([motif, quiet, motif], axis=2)  # (4, 80, 96)
+
+    env = compute_energy_envelope(spec, smooth_steps=8)
+    assert env.shape == (96,)
+    assert float(env[48]) < float(env[16])  # quiet middle < energetic motif
+
+    # Map motif in phrase 0, put random garbage in phrase 2 -> consistency should mirror phrase 0
+    assert mirror_4bit_state(0b0001) == 0b1000
+    assert mirror_4bit_state(0b0011) == 0b1100
+
+    state_grid = np.zeros(96, dtype=np.int64)
+    state_grid[0] = 0b0001
+    state_grid[4] = 0b0101
+    state_grid[64] = 0b1111  # noisy prediction at repeated phrase 2
+    state_grid[68] = 0b0010
+
+    out, copied = apply_phrase_consistency(
+        state_grid=state_grid,
+        spec_grid=spec,
+        phrase_steps=32,
+        similarity_threshold=0.90,
+    )
+    assert copied >= 1
+    assert out[64] == mirror_4bit_state(0b0001)
+    assert out[68] == mirror_4bit_state(0b0101)

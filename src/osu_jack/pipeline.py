@@ -20,6 +20,7 @@ from osu_jack.osu_io import (
     BeatmapData,
     JackFilterConfig,
     JackMetrics,
+    TimingPoint,
     build_mania_4k_beatmap,
     compute_jack_metrics,
     package_osz,
@@ -29,6 +30,8 @@ from osu_jack.osu_io.lazer import sanitize_filename
 from osu_jack.postprocess import (
     PlayabilityConfig,
     PlayabilityReport,
+    apply_phrase_consistency,
+    compute_energy_envelope,
     enforce_playability,
     snap_times_to_grid,
 )
@@ -40,6 +43,8 @@ class GenerationResult:
     playability: PlayabilityReport
     jack_metrics: JackMetrics
     raw_onset_count: int
+    copied_phrases: int = 0
+    kiai_ratio: float = 0.0
 
 
 def load_model1(ckpt_path: Path, device: torch.device) -> OnsetDensityNet:
@@ -84,8 +89,17 @@ def load_model2(ckpt_path: Path, device: torch.device) -> tuple[PatternGenerator
 def _predict_onset_and_density(
     logits: np.ndarray,
     onset_threshold: float | None,
+    energy_env: np.ndarray | None = None,
+    kiai_density_boost: float = 0.70,
 ) -> tuple[np.ndarray, np.ndarray]:
-    shifted = logits - logits.max(axis=-1, keepdims=True)
+    adj = logits.astype(np.float32).copy()
+    if energy_env is not None and len(energy_env) == len(adj) and kiai_density_boost > 0:
+        # Modulate dense/chord classes vs calm sections based on song highlight energy
+        delta = (energy_env - 0.5) * kiai_density_boost
+        adj[:, 2:] += delta[:, None]
+        adj[:, 0] -= 0.35 * delta
+
+    shifted = adj - adj.max(axis=-1, keepdims=True)
     probs = np.exp(shifted) / np.exp(shifted).sum(axis=-1, keepdims=True)
     if onset_threshold is None:
         pred_cls = np.argmax(probs, axis=-1)
@@ -93,9 +107,36 @@ def _predict_onset_and_density(
 
     p_onset = 1.0 - probs[:, 0]
     on_mask = p_onset >= onset_threshold
-    density = np.zeros(len(logits), dtype=np.int64)
+    density = np.zeros(len(adj), dtype=np.int64)
     density[on_mask] = np.argmax(probs[on_mask, 1:], axis=-1) + 1
     return on_mask, density
+
+
+def _build_kiai_timing_points(
+    grid_times_ms: np.ndarray,
+    is_kiai: np.ndarray,
+) -> list[TimingPoint]:
+    """Generates inherited green TimingPoints toggling Kiai flashes on highlight sections."""
+    points: list[TimingPoint] = []
+    if len(grid_times_ms) == 0 or len(is_kiai) != len(grid_times_ms):
+        return points
+    in_kiai = False
+    for idx, flag in enumerate(is_kiai):
+        if bool(flag) != in_kiai:
+            in_kiai = bool(flag)
+            points.append(
+                TimingPoint(
+                    time=round(float(grid_times_ms[idx])),
+                    beat_length=-100.0,
+                    meter=4,
+                    sample_set=2,
+                    sample_index=0,
+                    volume=70,
+                    uninherited=False,
+                    effects=1 if in_kiai else 0,
+                )
+            )
+    return points
 
 
 @torch.no_grad()
@@ -109,19 +150,23 @@ def generate_jack_beatmap(
     model1: OnsetDensityNet,
     model2: PatternGeneratorNet,
     audio_window: int = 3,
-    star_rating: float = 5.5,
+    star_rating: float = 6.5,
     jack_ratio_target: float = 0.55,
-    onset_threshold: float | None = None,
-    temperature: float = 0.9,
-    top_k: int = 4,
+    onset_threshold: float | None = 0.42,
+    temperature: float = 0.55,
+    top_k: int = 3,
     snap_divisors: tuple[int, ...] = (4, 8, 12),
     playability_cfg: PlayabilityConfig | None = None,
+    kiai_sr_boost: float = 0.8,
+    kiai_density_boost: float = 0.70,
+    phrase_steps: int = 32,
+    phrase_similarity: float = 0.90,
     title: str = "AI Jack 4K",
     artist: str = "Unknown",
     version: str = "AI Jack",
     seed: int | None = None,
 ) -> GenerationResult:
-    """Runs Model 1 -> Model 2 -> Snap -> Playability Check to produce a 4K Jack BeatmapData."""
+    """Runs Model 1 -> Model 2 -> Phrase Mirroring -> Snap -> Playability Check."""
     device = next(model1.parameters()).device
     if seed is not None:
         torch.manual_seed(seed)
@@ -129,8 +174,18 @@ def generate_jack_beatmap(
             torch.cuda.manual_seed_all(seed)
     n_steps = spec_grid.shape[-1]
 
+    energy_env = compute_energy_envelope(spec_grid, smooth_steps=16)
+    is_kiai = energy_env >= 0.65
+    kiai_ratio = float(np.mean(is_kiai)) if len(is_kiai) else 0.0
+
+    effective_sr = np.clip(
+        star_rating + kiai_sr_boost * (energy_env - 0.5) * 2.0,
+        5.5,
+        9.5,
+    ).astype(np.float32)
+
     cond1 = np.zeros((n_steps, 3), dtype=np.float32)
-    cond1[:, 0] = star_rating / 10.0
+    cond1[:, 0] = effective_sr / 10.0
     cond1[:, 1] = bpm / 200.0
     cond1[:, 2] = step_dt_ms.astype(np.float32) / 150.0
 
@@ -138,7 +193,12 @@ def generate_jack_beatmap(
     cond1_t = torch.from_numpy(cond1).unsqueeze(0).to(device)
     logits1 = model1(spec_t, cond1_t)[0].cpu().numpy()
 
-    on_mask, pred_density = _predict_onset_and_density(logits1, onset_threshold=onset_threshold)
+    on_mask, pred_density = _predict_onset_and_density(
+        logits1,
+        onset_threshold=onset_threshold,
+        energy_env=energy_env,
+        kiai_density_boost=kiai_density_boost,
+    )
     onset_indices = np.flatnonzero(on_mask)
 
     if len(onset_indices) == 0:
@@ -156,6 +216,8 @@ def generate_jack_beatmap(
             playability=PlayabilityReport(0, 0, 0, 0.5, 0.0, 0, []),
             jack_metrics=compute_jack_metrics(empty_bm, JackFilterConfig(min_notes=0, min_jack_density=0.0)),
             raw_onset_count=0,
+            copied_phrases=0,
+            kiai_ratio=kiai_ratio,
         )
 
     dummy_labels = np.zeros(n_steps, dtype=np.uint8)
@@ -170,8 +232,9 @@ def generate_jack_beatmap(
         audio_window=audio_window,
         event_indices=onset_indices,
     )
+    ev["cond"][:, 0] = effective_sr[onset_indices] / 10.0
 
-    states_4bit, probs2 = model2.generate(
+    states_4bit, _ = model2.generate(
         audio_win=torch.from_numpy(ev["audio_win"]).to(device),
         density=torch.from_numpy(ev["density"]).to(device),
         delta_t=torch.from_numpy(ev["delta_t"]).to(device),
@@ -180,25 +243,36 @@ def generate_jack_beatmap(
         top_k=top_k,
     )
 
-    raw_times = [float(grid_times_ms[i]) for i in onset_indices]
-    snapped_times = snap_times_to_grid(raw_times, bpm=bpm, offset_ms=offset_ms, divisors=snap_divisors)
+    # Project states onto grid so repeated musical phrases can be mirrored/reused consistently
+    state_grid = np.zeros(n_steps, dtype=np.int64)
+    state_grid[onset_indices] = states_4bit
+    copied_phrases = 0
+    if phrase_steps > 0 and phrase_similarity < 1.0:
+        state_grid, copied_phrases = apply_phrase_consistency(
+            state_grid=state_grid,
+            spec_grid=spec_grid,
+            phrase_steps=phrase_steps,
+            similarity_threshold=phrase_similarity,
+        )
 
-    # Align snapped times with states (if two events snapped to same timestamp, keep first)
+    active_indices = np.flatnonzero(state_grid > 0)
     ev_pairs: list[tuple[int, int]] = []
-    ev_probs: list[np.ndarray] = []
     seen_t: set[int] = set()
-    for raw_t, state, prob_row in zip(raw_times, states_4bit, probs2, strict=False):
-        t_snap = snap_times_to_grid([raw_t], bpm=bpm, offset_ms=offset_ms, divisors=snap_divisors)[0]
+    for step_idx in active_indices:
+        t_snap = snap_times_to_grid(
+            [float(grid_times_ms[step_idx])],
+            bpm=bpm,
+            offset_ms=offset_ms,
+            divisors=snap_divisors,
+        )[0]
         if t_snap in seen_t:
             continue
         seen_t.add(t_snap)
-        ev_pairs.append((t_snap, int(state)))
-        ev_probs.append(prob_row)
+        ev_pairs.append((t_snap, int(state_grid[step_idx])))
 
-    _ = snapped_times
     play_report = enforce_playability(
         events=ev_pairs,
-        state_probs=np.asarray(ev_probs, dtype=np.float32) if ev_probs else None,
+        state_probs=None,
         cfg=playability_cfg or PlayabilityConfig(),
     )
 
@@ -211,12 +285,17 @@ def generate_jack_beatmap(
         artist=artist,
         version=version,
     )
+    bm.timing_points.extend(_build_kiai_timing_points(grid_times_ms, is_kiai))
+    bm.timing_points.sort(key=lambda tp: (tp.time, 0 if tp.uninherited else 1))
+
     jm = compute_jack_metrics(bm, JackFilterConfig(min_notes=1, min_jack_density=0.0))
     return GenerationResult(
         beatmap=bm,
         playability=play_report,
         jack_metrics=jm,
         raw_onset_count=len(onset_indices),
+        copied_phrases=copied_phrases,
+        kiai_ratio=kiai_ratio,
     )
 
 
@@ -230,13 +309,17 @@ def generate_random_test_maps(
     audio_window: int = 3,
     count: int = 5,
     splits: tuple[str, ...] = ("test",),
-    sr_range: tuple[float, float] = (4.5, 7.5),
-    jack_range: tuple[float, float] = (0.35, 0.85),
-    temp_range: tuple[float, float] = (0.75, 1.10),
-    onset_threshold: float | None = None,
-    top_k: int = 4,
+    sr_range: tuple[float, float] = (6.0, 8.2),
+    jack_range: tuple[float, float] = (0.40, 0.85),
+    temp_range: tuple[float, float] = (0.45, 0.70),
+    onset_threshold: float | None = 0.42,
+    top_k: int = 3,
     snap_divisors: tuple[int, ...] = (4, 8, 12),
     playability_cfg: PlayabilityConfig | None = None,
+    kiai_sr_boost: float = 0.8,
+    kiai_density_boost: float = 0.70,
+    phrase_steps: int = 32,
+    phrase_similarity: float = 0.90,
     seed: int | None = None,
 ) -> list[dict]:
     """Randomly samples songs & generation settings and exports N distinct .osz test maps."""
@@ -287,6 +370,10 @@ def generate_random_test_maps(
             top_k=top_k,
             snap_divisors=snap_divisors,
             playability_cfg=playability_cfg,
+            kiai_sr_boost=kiai_sr_boost,
+            kiai_density_boost=kiai_density_boost,
+            phrase_steps=phrase_steps,
+            phrase_similarity=phrase_similarity,
             title=title,
             artist=artist,
             version=f"AI-Jack-SR{sr:.1f}-J{jr:.2f}",
@@ -316,6 +403,8 @@ def generate_random_test_maps(
                 "target_jack_ratio": jr,
                 "temperature": temp,
                 "total_notes": len(res.playability.notes),
+                "copied_phrases": res.copied_phrases,
+                "kiai_ratio": round(res.kiai_ratio, 3),
                 "actual_jack_ratio": round(res.jack_metrics.jack_note_ratio, 3),
                 "min_col_interval_ms": round(res.playability.min_col_interval_ms, 1),
                 "left_ratio": round(res.playability.final_left_ratio, 3),
