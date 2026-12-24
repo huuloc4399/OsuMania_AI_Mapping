@@ -178,6 +178,61 @@ def slice_pattern_chunk(
     }
 
 
+def sample_random_generation_specs(
+    manifest_path: Path,
+    maps_cache_dir: Path,
+    dataset_dir: Path,
+    count: int = 5,
+    splits: tuple[str, ...] = ("test",),
+    sr_range: tuple[float, float] = (4.5, 7.5),
+    jack_range: tuple[float, float] = (0.35, 0.85),
+    temp_range: tuple[float, float] = (0.75, 1.10),
+    seed: int | None = None,
+) -> list[dict[str, Any]]:
+    """Randomly picks available songs and samples diverse (SR, jack_ratio, temperature) specs."""
+    pool: list[dict[str, Any]] = []
+    with manifest_path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            rec = json.loads(line)
+            if splits and rec.get("split", "train") not in splits:
+                continue
+            npz_path = maps_cache_dir / f"{rec['osu_hash']}.npz"
+            audio_path = dataset_dir / rec["audio_relpath"]
+            if npz_path.exists() and audio_path.exists():
+                pool.append(rec)
+
+    if not pool:
+        raise RuntimeError(f"No cached maps with audio found for splits={splits}")
+
+    rng = np.random.default_rng(seed)
+    n_pick = max(1, count)
+    replace = n_pick > len(pool)
+    chosen_indices = rng.choice(len(pool), size=n_pick, replace=replace)
+
+    specs: list[dict[str, Any]] = []
+    for i, idx in enumerate(chosen_indices):
+        rec = pool[int(idx)]
+        sr = round(float(rng.uniform(sr_range[0], sr_range[1])), 2)
+        jr = round(float(rng.uniform(jack_range[0], jack_range[1])), 2)
+        temp = round(float(rng.uniform(temp_range[0], temp_range[1])), 2)
+        specs.append(
+            {
+                "slot": i + 1,
+                "record": rec,
+                "npz_path": maps_cache_dir / f"{rec['osu_hash']}.npz",
+                "audio_path": dataset_dir / rec["audio_relpath"],
+                "star_rating": sr,
+                "jack_ratio": jr,
+                "temperature": temp,
+                "seed": int(rng.integers(0, 2**31 - 1)),
+            }
+        )
+    return specs
+
+
 def build_pattern_chunk_index(
     items: list[PatternSampleMeta],
     seq_len: int = 256,

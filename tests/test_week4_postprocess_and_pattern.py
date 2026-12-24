@@ -8,6 +8,7 @@ from osu_jack.audio.beat_tracker import run_timing_anlyz
 from osu_jack.models.dataset import augment_spec_numpy
 from osu_jack.models.pattern_dataset import (
     extract_note_events_from_grid,
+    sample_random_generation_specs,
     slice_pattern_chunk,
 )
 from osu_jack.postprocess import PlayabilityConfig, enforce_playability, snap_times_to_grid
@@ -77,3 +78,47 @@ def test_run_timing_anlyz_missing_dll_returns_none(tmp_path: Path) -> None:
     fake_exe.write_bytes(b"")
     # Missing BASS.dll -> safely returns None so pipeline falls back to librosa/manual
     assert run_timing_anlyz(tmp_path / "song.mp3", exe_path=fake_exe) is None
+
+
+def test_sample_random_generation_specs_diversity(tmp_path: Path) -> None:
+    import json
+
+    maps_dir = tmp_path / "maps"
+    ds_dir = tmp_path / "ds"
+    maps_dir.mkdir()
+    ds_dir.mkdir()
+
+    recs = []
+    for i in range(4):
+        h = f"hash_{i}"
+        (maps_dir / f"{h}.npz").write_bytes(b"x")
+        (ds_dir / f"song_{i}.mp3").write_bytes(b"y")
+        recs.append(
+            json.dumps(
+                {
+                    "osu_hash": h,
+                    "split": "test",
+                    "audio_relpath": f"song_{i}.mp3",
+                    "title": f"Song {i}",
+                    "artist": "Artist",
+                }
+            )
+        )
+    manifest = tmp_path / "dataset_manifest.jsonl"
+    manifest.write_text("\n".join(recs), encoding="utf-8")
+
+    picked = sample_random_generation_specs(
+        manifest_path=manifest,
+        maps_cache_dir=maps_dir,
+        dataset_dir=ds_dir,
+        count=3,
+        splits=("test",),
+        sr_range=(4.5, 7.5),
+        jack_range=(0.35, 0.85),
+        temp_range=(0.75, 1.10),
+        seed=42,
+    )
+    assert len(picked) == 3
+    assert len({p["record"]["osu_hash"] for p in picked}) == 3
+    assert all(4.5 <= p["star_rating"] <= 7.5 for p in picked)
+    assert all(0.35 <= p["jack_ratio"] <= 0.85 for p in picked)

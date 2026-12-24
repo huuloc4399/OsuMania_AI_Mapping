@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -9,7 +11,10 @@ import numpy as np
 import torch
 
 from osu_jack.models.onset_density import OnsetDensityNet
-from osu_jack.models.pattern_dataset import extract_note_events_from_grid
+from osu_jack.models.pattern_dataset import (
+    extract_note_events_from_grid,
+    sample_random_generation_specs,
+)
 from osu_jack.models.pattern_gen import PatternGeneratorNet
 from osu_jack.osu_io import (
     BeatmapData,
@@ -17,7 +22,10 @@ from osu_jack.osu_io import (
     JackMetrics,
     build_mania_4k_beatmap,
     compute_jack_metrics,
+    package_osz,
+    write_osu_file,
 )
+from osu_jack.osu_io.lazer import sanitize_filename
 from osu_jack.postprocess import (
     PlayabilityConfig,
     PlayabilityReport,
@@ -111,9 +119,14 @@ def generate_jack_beatmap(
     title: str = "AI Jack 4K",
     artist: str = "Unknown",
     version: str = "AI Jack",
+    seed: int | None = None,
 ) -> GenerationResult:
     """Runs Model 1 -> Model 2 -> Snap -> Playability Check to produce a 4K Jack BeatmapData."""
     device = next(model1.parameters()).device
+    if seed is not None:
+        torch.manual_seed(seed)
+        if device.type == "cuda":
+            torch.cuda.manual_seed_all(seed)
     n_steps = spec_grid.shape[-1]
 
     cond1 = np.zeros((n_steps, 3), dtype=np.float32)
@@ -205,3 +218,117 @@ def generate_jack_beatmap(
         jack_metrics=jm,
         raw_onset_count=len(onset_indices),
     )
+
+
+def generate_random_test_maps(
+    manifest_path: Path,
+    maps_cache_dir: Path,
+    dataset_dir: Path,
+    output_dir: Path,
+    model1: OnsetDensityNet,
+    model2: PatternGeneratorNet,
+    audio_window: int = 3,
+    count: int = 5,
+    splits: tuple[str, ...] = ("test",),
+    sr_range: tuple[float, float] = (4.5, 7.5),
+    jack_range: tuple[float, float] = (0.35, 0.85),
+    temp_range: tuple[float, float] = (0.75, 1.10),
+    onset_threshold: float | None = None,
+    top_k: int = 4,
+    snap_divisors: tuple[int, ...] = (4, 8, 12),
+    playability_cfg: PlayabilityConfig | None = None,
+    seed: int | None = None,
+) -> list[dict]:
+    """Randomly samples songs & generation settings and exports N distinct .osz test maps."""
+    specs = sample_random_generation_specs(
+        manifest_path=manifest_path,
+        maps_cache_dir=maps_cache_dir,
+        dataset_dir=dataset_dir,
+        count=count,
+        splits=splits,
+        sr_range=sr_range,
+        jack_range=jack_range,
+        temp_range=temp_range,
+        seed=seed,
+    )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    summaries: list[dict] = []
+
+    for item in specs:
+        rec = item["record"]
+        with np.load(item["npz_path"]) as data:
+            spec_grid = data["spec_grid"].astype(np.float32)
+            grid_times_ms = data["grid_times_ms"].astype(np.float32)
+            step_dt_ms = data["step_dt_ms"].astype(np.float32)
+            bpm = float(data["bpm"])
+        offset_ms = float(grid_times_ms[0]) if len(grid_times_ms) else 0.0
+
+        audio_path: Path = item["audio_path"]
+        title = rec.get("title") or audio_path.stem
+        artist = rec.get("artist") or "AI Generated"
+        sr = float(item["star_rating"])
+        jr = float(item["jack_ratio"])
+        temp = float(item["temperature"])
+
+        res = generate_jack_beatmap(
+            spec_grid=spec_grid,
+            grid_times_ms=grid_times_ms,
+            step_dt_ms=step_dt_ms,
+            bpm=bpm,
+            offset_ms=offset_ms,
+            audio_filename=audio_path.name,
+            model1=model1,
+            model2=model2,
+            audio_window=audio_window,
+            star_rating=sr,
+            jack_ratio_target=jr,
+            onset_threshold=onset_threshold,
+            temperature=temp,
+            top_k=top_k,
+            snap_divisors=snap_divisors,
+            playability_cfg=playability_cfg,
+            title=title,
+            artist=artist,
+            version=f"AI-Jack-SR{sr:.1f}-J{jr:.2f}",
+            seed=int(item["seed"]),
+        )
+
+        osz_name = sanitize_filename(
+            f"{item['slot']:02d}_{artist}_{title}_SR{sr:.1f}_J{jr:.2f}", max_len=90
+        ) + ".osz"
+        out_osz = output_dir / osz_name
+
+        with tempfile.TemporaryDirectory() as tmp:
+            osu_name = sanitize_filename(f"{title}_SR{sr:.1f}") + ".osu"
+            osu_path = Path(tmp) / osu_name
+            write_osu_file(res.beatmap, osu_path)
+            package_osz([osu_path], audio_path, out_osz)
+
+        summaries.append(
+            {
+                "slot": item["slot"],
+                "osz_file": str(out_osz),
+                "title": title,
+                "artist": artist,
+                "split": rec.get("split"),
+                "bpm": round(bpm, 2),
+                "target_sr": sr,
+                "target_jack_ratio": jr,
+                "temperature": temp,
+                "total_notes": len(res.playability.notes),
+                "actual_jack_ratio": round(res.jack_metrics.jack_note_ratio, 3),
+                "min_col_interval_ms": round(res.playability.min_col_interval_ms, 1),
+                "left_ratio": round(res.playability.final_left_ratio, 3),
+                "max_anchor_seen": res.playability.max_anchor_seen,
+                "chords": {
+                    "single": res.jack_metrics.single_count,
+                    "jump": res.jack_metrics.jump_count,
+                    "hand": res.jack_metrics.hand_count,
+                    "quad": res.jack_metrics.quad_count,
+                },
+            }
+        )
+
+    summary_path = output_dir / "random_tests_summary.json"
+    summary_path.write_text(json.dumps(summaries, indent=2, ensure_ascii=False), encoding="utf-8")
+    return summaries
