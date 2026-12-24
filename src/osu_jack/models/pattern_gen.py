@@ -206,11 +206,10 @@ def compute_pattern_loss(
     label_smoothing: float = 0.05,
 ) -> torch.Tensor:
     """Computes masked cross-entropy loss over non-empty 4K states (1..15)."""
-    logits_flat = logits[valid_mask]
-    targets_flat = targets[valid_mask]
+    valid_nonzero = valid_mask & (targets > 0)
+    logits_flat = logits[valid_nonzero]
+    targets_flat = targets[valid_nonzero]
     if targets_flat.numel() == 0:
         return logits.sum() * 0.0
-    # Suppress BOS token 0 from predictions
-    logits_flat = logits_flat.clone()
-    logits_flat[:, 0] = -1e4
-    return F.cross_entropy(logits_flat, targets_flat, label_smoothing=label_smoothing)
+    # Score strictly across valid non-empty states (1..15) so label smoothing has no -1e4 offset
+    return F.cross_entropy(logits_flat[:, 1:], targets_flat - 1, label_smoothing=label_smoothing)
