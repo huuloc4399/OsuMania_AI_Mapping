@@ -30,9 +30,9 @@ def main() -> None:
     parser.add_argument("--model-config", type=Path, default=Path("configs/model.yaml"))
     parser.add_argument("--out-osz", type=Path, default=Path("outputs/generated_jack_4k.osz"))
 
-    parser.add_argument("--star-rating", type=float, default=6.3)
+    parser.add_argument("--star-rating", type=float, default=6.5)
     parser.add_argument("--jack-ratio", type=float, default=0.55, help="Target jack density style (0.3-0.9).")
-    parser.add_argument("--onset-threshold", type=float, default=0.56)
+    parser.add_argument("--onset-threshold", type=float, default=0.42)
     parser.add_argument("--temperature", type=float, default=0.55)
     parser.add_argument("--top-k", type=int, default=3)
     parser.add_argument("--phrase-similarity", type=float, default=0.90)
@@ -133,12 +133,12 @@ def main() -> None:
         snap_divisors=snap_divs,
         playability_cfg=play_cfg,
         stem_balance=stem_bal,
-        kiai_sr_boost=float(post_cfg.get("kiai_sr_boost", 0.4)),
-        kiai_density_boost=float(post_cfg.get("kiai_density_boost", 0.45)),
+        kiai_sr_boost=float(post_cfg.get("kiai_sr_boost", 0.8)),
+        kiai_density_boost=float(post_cfg.get("kiai_density_boost", 0.70)),
         kiai_smooth_steps=int(post_cfg.get("kiai_smooth_steps", 64)),
         kiai_min_steps=int(post_cfg.get("kiai_min_steps", 64)),
         kiai_min_gap_steps=int(post_cfg.get("kiai_min_gap_steps", 48)),
-        kiai_chordjack_bias=float(post_cfg.get("kiai_chordjack_bias", 0.70)),
+        kiai_chordjack_bias=float(post_cfg.get("kiai_chordjack_bias", 0.75)),
         phrase_steps=int(post_cfg.get("phrase_steps", 32)),
         phrase_similarity=args.phrase_similarity,
         phrase_preserve_prob=float(post_cfg.get("phrase_preserve_prob", 0.85)),

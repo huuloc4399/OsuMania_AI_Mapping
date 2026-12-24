@@ -16,7 +16,6 @@ from osu_jack.postprocess import (
     apply_phrase_consistency,
     compute_energy_envelope,
     detect_kiai_sections,
-    effective_min_col_interval_ms,
     enforce_playability,
     mirror_4bit_state,
     snap_times_to_grid,
@@ -186,12 +185,3 @@ def test_detect_kiai_sections_sustained_and_bridges_gaps() -> None:
     )
     assert not np.any(kiai[20:40])
     assert np.all(kiai[80:260])
-
-
-def test_effective_min_col_interval_scales_with_sr() -> None:
-    low_sr = effective_min_col_interval_ms(6.0, base_floor_ms=75.0)
-    mid_sr = effective_min_col_interval_ms(6.8, base_floor_ms=75.0)
-    high_sr = effective_min_col_interval_ms(8.0, base_floor_ms=75.0)
-    assert low_sr > mid_sr > high_sr
-    assert high_sr == 75.0
-    assert low_sr >= 90.0

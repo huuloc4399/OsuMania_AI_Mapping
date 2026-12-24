@@ -40,12 +40,6 @@ class PlayabilityReport:
     notes: list[tuple[int, int]]
 
 
-def effective_min_col_interval_ms(star_rating: float, base_floor_ms: float = 75.0) -> float:
-    """Scales minimum same-column jack interval by target Star Rating (softer at 6*, faster at 8*)."""
-    sr_scaled = float(np.interp(star_rating, [5.8, 7.8], [96.0, base_floor_ms]))
-    return max(base_floor_ms, sr_scaled)
-
-
 def _state_to_cols(state: int) -> list[int]:
     return [c for c in range(4) if (state >> c) & 1]
 

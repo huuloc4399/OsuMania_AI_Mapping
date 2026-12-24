@@ -33,7 +33,6 @@ from osu_jack.postprocess import (
     apply_phrase_consistency,
     compute_energy_envelope,
     detect_kiai_sections,
-    effective_min_col_interval_ms,
     enforce_playability,
     snap_times_to_grid,
 )
@@ -93,25 +92,22 @@ def _predict_onset_and_density(
     onset_threshold: float | None,
     energy_env: np.ndarray | None = None,
     is_kiai: np.ndarray | None = None,
-    kiai_density_boost: float = 0.45,
-    star_rating: float = 6.3,
+    kiai_density_boost: float = 0.70,
 ) -> tuple[np.ndarray, np.ndarray]:
     adj = logits.astype(np.float32).copy()
     if energy_env is not None and len(energy_env) == len(adj) and kiai_density_boost > 0:
-        # Modulate jump/hand gently based on song highlight energy without inflating onset count
+        # Modulate dense/chord classes vs calm sections based on song highlight energy
         delta = (energy_env - 0.5) * kiai_density_boost
-        adj[:, 2] += delta
-        adj[:, 3] += 0.4 * delta
-        adj[:, 0] -= 0.15 * delta
+        adj[:, 2:] += delta[:, None]
+        adj[:, 0] -= 0.35 * delta
 
     if is_kiai is not None and len(is_kiai) == len(adj) and kiai_density_boost > 0:
-        # Inside sustained Kiai: favor Jumps (chordjack core) and gentle Hands; reserve Quads for >=7.5*
+        # Inside sustained Kiai sections, strongly favor chordjacks (jump/hand/quad) over lone singles
         k_mask = is_kiai.astype(bool)
-        adj[k_mask, 1] -= 0.15 * kiai_density_boost
-        adj[k_mask, 2] += 1.10 * kiai_density_boost
-        adj[k_mask, 3] += 0.35 * kiai_density_boost
-        if star_rating >= 7.5:
-            adj[k_mask, 4] += 0.35 * kiai_density_boost
+        adj[k_mask, 1] -= 0.25 * kiai_density_boost
+        adj[k_mask, 2] += 1.25 * kiai_density_boost
+        adj[k_mask, 3] += 1.25 * kiai_density_boost
+        adj[k_mask, 4] += 0.70 * kiai_density_boost
 
     shifted = adj - adj.max(axis=-1, keepdims=True)
     probs = np.exp(shifted) / np.exp(shifted).sum(axis=-1, keepdims=True)
@@ -164,20 +160,20 @@ def generate_jack_beatmap(
     model1: OnsetDensityNet,
     model2: PatternGeneratorNet,
     audio_window: int = 3,
-    star_rating: float = 6.3,
+    star_rating: float = 6.5,
     jack_ratio_target: float = 0.55,
-    onset_threshold: float | None = 0.56,
+    onset_threshold: float | None = 0.42,
     temperature: float = 0.55,
     top_k: int = 3,
     snap_divisors: tuple[int, ...] = (4, 8, 12),
     playability_cfg: PlayabilityConfig | None = None,
     stem_balance: tuple[float, float, float, float] = (1.0, 0.80, 1.20, 1.15),
-    kiai_sr_boost: float = 0.4,
-    kiai_density_boost: float = 0.45,
+    kiai_sr_boost: float = 0.8,
+    kiai_density_boost: float = 0.70,
     kiai_smooth_steps: int = 64,
     kiai_min_steps: int = 64,
     kiai_min_gap_steps: int = 48,
-    kiai_chordjack_bias: float = 0.70,
+    kiai_chordjack_bias: float = 0.75,
     phrase_steps: int = 32,
     phrase_similarity: float = 0.90,
     phrase_preserve_prob: float = 0.85,
@@ -231,7 +227,6 @@ def generate_jack_beatmap(
         energy_env=energy_env,
         is_kiai=is_kiai,
         kiai_density_boost=kiai_density_boost,
-        star_rating=star_rating,
     )
     onset_indices = np.flatnonzero(on_mask)
 
@@ -311,16 +306,10 @@ def generate_jack_beatmap(
         seen_t.add(t_snap)
         ev_pairs.append((t_snap, int(state_grid[step_idx])))
 
-    base_cfg = playability_cfg or PlayabilityConfig()
-    eff_play_cfg = PlayabilityConfig(
-        min_same_col_ms=effective_min_col_interval_ms(star_rating, base_cfg.min_same_col_ms),
-        max_hand_imbalance=base_cfg.max_hand_imbalance,
-        max_anchor_len=base_cfg.max_anchor_len,
-    )
     play_report = enforce_playability(
         events=ev_pairs,
         state_probs=None,
-        cfg=eff_play_cfg,
+        cfg=playability_cfg or PlayabilityConfig(),
     )
 
     bm = build_mania_4k_beatmap(
@@ -356,20 +345,20 @@ def generate_random_test_maps(
     audio_window: int = 3,
     count: int = 5,
     splits: tuple[str, ...] = ("test",),
-    sr_range: tuple[float, float] = (5.8, 7.2),
-    jack_range: tuple[float, float] = (0.40, 0.80),
+    sr_range: tuple[float, float] = (6.0, 8.2),
+    jack_range: tuple[float, float] = (0.40, 0.85),
     temp_range: tuple[float, float] = (0.45, 0.70),
-    onset_threshold: float | None = 0.56,
+    onset_threshold: float | None = 0.42,
     top_k: int = 3,
     snap_divisors: tuple[int, ...] = (4, 8, 12),
     playability_cfg: PlayabilityConfig | None = None,
     stem_balance: tuple[float, float, float, float] = (1.0, 0.80, 1.20, 1.15),
-    kiai_sr_boost: float = 0.4,
-    kiai_density_boost: float = 0.45,
+    kiai_sr_boost: float = 0.8,
+    kiai_density_boost: float = 0.70,
     kiai_smooth_steps: int = 64,
     kiai_min_steps: int = 64,
     kiai_min_gap_steps: int = 48,
-    kiai_chordjack_bias: float = 0.70,
+    kiai_chordjack_bias: float = 0.75,
     phrase_steps: int = 32,
     phrase_similarity: float = 0.90,
     phrase_preserve_prob: float = 0.85,

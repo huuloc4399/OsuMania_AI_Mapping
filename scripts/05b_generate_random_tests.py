@@ -24,10 +24,10 @@ def main() -> None:
     parser.add_argument("--out-dir", type=Path, default=Path("outputs/random_tests"))
     parser.add_argument("--count", type=int, default=5)
     parser.add_argument("--splits", nargs="+", default=["test"])
-    parser.add_argument("--sr-min", type=float, default=5.8)
-    parser.add_argument("--sr-max", type=float, default=7.2)
+    parser.add_argument("--sr-min", type=float, default=6.0)
+    parser.add_argument("--sr-max", type=float, default=8.2)
     parser.add_argument("--jack-min", type=float, default=0.40)
-    parser.add_argument("--jack-max", type=float, default=0.80)
+    parser.add_argument("--jack-max", type=float, default=0.85)
     parser.add_argument("--temp-min", type=float, default=0.45)
     parser.add_argument("--temp-max", type=float, default=0.70)
     parser.add_argument("--seed", type=int, default=-1, help="-1 = random seed every run.")
@@ -56,17 +56,17 @@ def main() -> None:
         sr_range=(args.sr_min, args.sr_max),
         jack_range=(args.jack_min, args.jack_max),
         temp_range=(args.temp_min, args.temp_max),
-        onset_threshold=float(post_cfg.get("onset_threshold", 0.56)),
+        onset_threshold=float(post_cfg.get("onset_threshold", 0.42)),
         top_k=int(post_cfg.get("top_k", 3)),
         snap_divisors=snap_divs,
         playability_cfg=play_cfg,
         stem_balance=stem_bal,
-        kiai_sr_boost=float(post_cfg.get("kiai_sr_boost", 0.4)),
-        kiai_density_boost=float(post_cfg.get("kiai_density_boost", 0.45)),
+        kiai_sr_boost=float(post_cfg.get("kiai_sr_boost", 0.8)),
+        kiai_density_boost=float(post_cfg.get("kiai_density_boost", 0.70)),
         kiai_smooth_steps=int(post_cfg.get("kiai_smooth_steps", 64)),
         kiai_min_steps=int(post_cfg.get("kiai_min_steps", 64)),
         kiai_min_gap_steps=int(post_cfg.get("kiai_min_gap_steps", 48)),
-        kiai_chordjack_bias=float(post_cfg.get("kiai_chordjack_bias", 0.70)),
+        kiai_chordjack_bias=float(post_cfg.get("kiai_chordjack_bias", 0.75)),
         phrase_steps=int(post_cfg.get("phrase_steps", 32)),
         phrase_similarity=float(post_cfg.get("phrase_similarity", 0.90)),
         phrase_preserve_prob=float(post_cfg.get("phrase_preserve_prob", 0.85)),
