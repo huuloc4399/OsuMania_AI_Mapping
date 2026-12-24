@@ -3,6 +3,7 @@
 from .playability import (
     PlayabilityConfig,
     PlayabilityReport,
+    effective_min_col_interval_ms,
     enforce_playability,
 )
 from .snap import snap_times_to_grid
@@ -21,6 +22,7 @@ __all__ = [
     "compute_energy_envelope",
     "detect_kiai_sections",
     "detect_similar_phrases",
+    "effective_min_col_interval_ms",
     "enforce_playability",
     "mirror_4bit_state",
     "snap_times_to_grid",

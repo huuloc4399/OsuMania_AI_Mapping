@@ -91,6 +91,7 @@ def main() -> None:
     parser.add_argument("--weight-decay", type=float, default=-1.0, help="Override AdamW weight decay.")
     parser.add_argument("--label-smoothing", type=float, default=-1.0, help="Override label smoothing.")
     parser.add_argument("--patience", type=int, default=-1, help="Early stopping patience (0 disables).")
+    parser.add_argument("--max-class-weight", type=float, default=-1.0, help="Override class weight cap.")
     parser.add_argument("--resume-from", type=Path, default=None, help="Optional checkpoint .pt to fine-tune from.")
     parser.add_argument("--no-augment", action="store_true", help="Disable SpecAugment & random crop.")
     parser.add_argument("--no-preload", action="store_true", help="Read .npz lazily instead of RAM.")
@@ -117,7 +118,9 @@ def main() -> None:
     m1_cfg["dropout"] = dropout
     patience = args.patience if args.patience >= 0 else int(tr_cfg.get("early_stopping_patience", 10))
     augment = (not args.no_augment) and bool(tr_cfg.get("augment", True))
-    max_class_weight = float(tr_cfg.get("max_class_weight", 8.0))
+    max_class_weight = (
+        args.max_class_weight if args.max_class_weight > 0 else float(tr_cfg.get("max_class_weight", 4.0))
+    )
     preload = not args.no_preload
     num_workers = 0 if preload else int(tr_cfg.get("num_workers", 2))
     use_amp = bool(tr_cfg.get("amp", True))

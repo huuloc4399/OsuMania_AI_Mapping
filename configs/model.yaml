@@ -19,7 +19,7 @@ model1_onset_density:
     weight_decay: 0.01       # Tăng từ 0.0001 -> 0.01 (AdamW) để chống overfitting
     focal_gamma: 1.5
     label_smoothing: 0.05    # Tránh xác suất cực đoan đẩy val_loss lên cao
-    max_class_weight: 8.0    # Chặn trọng số lớp hiếm (hand/quad) để tránh nổ gradient
+    max_class_weight: 4.0    # Giảm từ 8.0 -> 4.0 để Model 1 không thổi phồng Hand/Quad quá mức
     augment: true            # SpecAugment + random crop offset + gain jitter
     early_stopping_patience: 10
     amp: true
@@ -57,16 +57,16 @@ postprocess:
   min_same_col_ms: 75.0      # Ngưỡng tối thiểu giữa 2 nốt cùng cột (70-80ms theo đề xuất)
   max_hand_imbalance: 0.68   # Cân bằng thao tác tay trái/phải
   max_anchor_len: 6          # Giới hạn độ dài anchor liên tiếp trên 1 cột
-  onset_threshold: 0.42      # Ngưỡng nhận nốt ở map >=6* (tránh trống đoạn vô lý)
+  onset_threshold: 0.56      # Ngưỡng chặt hơn (0.56) để loại bớt nốt 1/8 thừa gây 8*
   temperature: 0.55          # Giảm độ ngẫu nhiên để pattern bám bài hát & nhất quán hơn
   top_k: 3
   stem_balance: [1.0, 0.80, 1.20, 1.15]  # Cân bằng [drums, bass, vocals, other] để không quá phụ thuộc bass
-  kiai_sr_boost: 0.8         # Tăng SR điều kiện ở đoạn highlight (kiai)
-  kiai_density_boost: 0.70   # Làm dày mật độ chord ở đoạn cao trào
+  kiai_sr_boost: 0.4         # Tăng vừa phải (+0.4*) ở Kiai để không bị vọt lên 8-9*
+  kiai_density_boost: 0.45   # Boost chordjack vừa phải trong Kiai
   kiai_smooth_steps: 64      # Làm mượt ~8 beats để Kiai kéo dài tự nhiên
   kiai_min_steps: 64         # Mỗi đoạn Kiai tối thiểu ~2 ô nhịp
   kiai_min_gap_steps: 48     # Gộp các đoạn Kiai bị ngắt quãng ngắn (< 1.5 ô nhịp)
-  kiai_chordjack_bias: 0.75  # Ưu tiên xếp chordjack (giữ cột lặp trên Jump/Hand) trong Kiai
+  kiai_chordjack_bias: 0.70  # Ưu tiên xếp chordjack (giữ cột lặp trên Jump/Hand) trong Kiai
   phrase_steps: 32           # 32 bước = 1 ô nhịp 4/4 (lưới 1/8 beat)
   phrase_similarity: 0.90    # Ngưỡng cosine tương đồng nhạc để tái sử dụng/biến tấu pattern
   phrase_preserve_prob: 0.85 # Giữ ~85% khung motif, chừa ~15% biến tấu ngẫu nhiên
