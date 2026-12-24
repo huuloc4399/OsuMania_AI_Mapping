@@ -84,6 +84,9 @@ def main() -> None:
     parser.add_argument("--save-dir", type=Path, default=Path("checkpoints/model1"))
     parser.add_argument("--epochs", type=int, default=0, help="Override epochs from config.")
     parser.add_argument("--batch-size", type=int, default=0, help="Override batch size.")
+    parser.add_argument("--lr", type=float, default=0.0, help="Override learning rate.")
+    parser.add_argument("--focal-gamma", type=float, default=-1.0, help="Override focal loss gamma.")
+    parser.add_argument("--seq-len", type=int, default=0, help="Override chunk sequence length.")
     parser.add_argument("--no-preload", action="store_true", help="Read .npz lazily instead of RAM.")
     args = parser.parse_args()
 
@@ -94,17 +97,17 @@ def main() -> None:
     seed = int(tr_cfg.get("seed", 42))
     set_seed(seed)
 
-    seq_len = int(tr_cfg.get("seq_len", 256))
-    stride = int(tr_cfg.get("stride", 128))
+    seq_len = args.seq_len or int(tr_cfg.get("seq_len", 256))
+    stride = max(1, seq_len // 2) if args.seq_len else int(tr_cfg.get("stride", 128))
     batch_size = args.batch_size or int(tr_cfg.get("batch_size", 32))
     epochs = args.epochs or int(tr_cfg.get("epochs", 30))
-    lr = float(tr_cfg.get("lr", 1e-3))
+    lr = args.lr if args.lr > 0 else float(tr_cfg.get("lr", 1e-3))
     weight_decay = float(tr_cfg.get("weight_decay", 1e-4))
-    focal_gamma = float(tr_cfg.get("focal_gamma", 1.5))
+    focal_gamma = args.focal_gamma if args.focal_gamma >= 0 else float(tr_cfg.get("focal_gamma", 1.5))
     max_class_weight = float(tr_cfg.get("max_class_weight", 8.0))
-    num_workers = int(tr_cfg.get("num_workers", 2))
-    use_amp = bool(tr_cfg.get("amp", True))
     preload = not args.no_preload
+    num_workers = 0 if preload else int(tr_cfg.get("num_workers", 2))
+    use_amp = bool(tr_cfg.get("amp", True))
 
     train_items = load_manifest_records(args.manifest, args.maps_cache_dir, split="train")
     val_items = load_manifest_records(args.manifest, args.maps_cache_dir, split="val")
