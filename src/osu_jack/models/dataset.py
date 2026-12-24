@@ -92,6 +92,42 @@ def build_chunk_index(
     return chunks
 
 
+def augment_spec_numpy(
+    spec: np.ndarray,
+    valid_len: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Applies SpecAugment (freq/time masking), stem gain jitter, and mild noise."""
+    if valid_len <= 0:
+        return spec
+
+    out = spec.copy()
+    n_ch, n_mels, _ = out.shape
+
+    # Mild per-stem gain jitter (0.85..1.15)
+    gains = rng.uniform(0.85, 1.15, size=(n_ch, 1, 1)).astype(np.float32)
+    out[:, :, :valid_len] *= gains
+
+    # Frequency masking (1-2 bands)
+    for _ in range(int(rng.integers(1, 3))):
+        f_w = int(rng.integers(4, 13))
+        if n_mels > f_w:
+            f0 = int(rng.integers(0, n_mels - f_w))
+            out[:, f0 : f0 + f_w, :valid_len] = 0.0
+
+    # Time masking (1-2 short spans)
+    if valid_len > 16:
+        for _ in range(int(rng.integers(1, 3))):
+            t_w = int(rng.integers(3, min(17, valid_len // 4 + 4)))
+            t0 = int(rng.integers(0, valid_len - t_w))
+            out[:, :, t0 : t0 + t_w] = 0.0
+
+    # Mild Gaussian noise
+    noise = rng.normal(0.0, 0.04, size=(n_ch, n_mels, valid_len)).astype(np.float32)
+    out[:, :, :valid_len] += noise
+    return out
+
+
 def extract_chunk_arrays(
     spec_grid: np.ndarray,
     step_dt_ms: np.ndarray,
@@ -101,6 +137,8 @@ def extract_chunk_arrays(
     bpm: float,
     start: int,
     seq_len: int,
+    augment: bool = False,
+    rng: np.random.Generator | None = None,
 ) -> dict[str, np.ndarray]:
     """Slices and right-pads a single chunk of length `seq_len`."""
     total_steps = int(density.shape[0])
@@ -116,6 +154,10 @@ def extract_chunk_arrays(
 
     if valid_len > 0:
         spec_out[:, :, :valid_len] = spec_grid[:, :, start:end].astype(np.float32)
+        if augment:
+            spec_out = augment_spec_numpy(
+                spec_out, valid_len, rng if rng is not None else np.random.default_rng()
+            )
         cond_out[:valid_len, 0] = star_rating / 10.0
         cond_out[:valid_len, 1] = bpm / 200.0
         cond_out[:valid_len, 2] = step_dt_ms[start:end].astype(np.float32) / 150.0
@@ -137,6 +179,8 @@ def make_torch_onset_dataset(
     seq_len: int = 256,
     stride: int = 128,
     preload: bool = True,
+    augment: bool = False,
+    jitter_steps: int = 32,
 ) -> Any:
     """Constructs a PyTorch Dataset yielding padded chunks for Model 1 training."""
     import torch
@@ -149,6 +193,9 @@ def make_torch_onset_dataset(
             self.items = items
             self.chunks = chunks
             self.seq_len = seq_len
+            self.augment = augment
+            self.jitter_steps = jitter_steps
+            self.rng = np.random.default_rng()
             self._cache: list[dict[str, np.ndarray]] | None = None
             if preload:
                 self._cache = [self._load_npz(it.npz_path) for it in items]
@@ -174,6 +221,10 @@ def make_torch_onset_dataset(
                 if self._cache is not None
                 else self._load_npz(meta.npz_path)
             )
+            if self.augment and self.jitter_steps > 0 and meta.n_steps > self.seq_len:
+                shift = int(self.rng.integers(-self.jitter_steps, self.jitter_steps + 1))
+                start = max(0, min(start + shift, meta.n_steps - self.seq_len))
+
             chunk = extract_chunk_arrays(
                 spec_grid=arrs["spec_grid"],
                 step_dt_ms=arrs["step_dt_ms"],
@@ -183,6 +234,8 @@ def make_torch_onset_dataset(
                 bpm=meta.bpm,
                 start=start,
                 seq_len=self.seq_len,
+                augment=self.augment,
+                rng=self.rng,
             )
             return {
                 "spec": torch.from_numpy(chunk["spec"]),

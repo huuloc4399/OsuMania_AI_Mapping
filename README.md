@@ -9,10 +9,12 @@ Hệ thống AI tạo beatmap osu!mania 4K chuyên biệt cho kỹ năng **Jack*
 - `src/osu_jack/` — Thư viện Python chính:
   - `osu_io/`: Đọc/ghi `.osu`, đóng gói `.osz`, tính `JackMetrics`, lọc & tuyển chọn tập dữ liệu từ osu!lazer.
   - `audio/`: Tách 4 stems với Demucs (`htdemucs`), căn lưới nhịp beat-synchronous (`1/8` beat), tạo cache Log-Mel Spectrogram 4 kênh và dò BPM/Offset.
-  - `models/` *(Tuần 3–4)*: Model 1 (Onset & Density) và Model 2 (Pattern Generator).
-  - `postprocess/` *(Tuần 4)*: Snap lưới nhịp, kiểm tra ràng buộc vật lý tay bấm (70–80ms/cột, cân bằng 2 tay).
-- `scripts/` — Các script CLI cho từng giai đoạn pipeline (`01_extract_and_filter.py`, `02_extract_audio.py`, `03_train_onset.py`, `03b_export_onset_preview.py`).
-- `notebooks/` — Notebook chạy trên **Google Colab** (`week2_audio_colab.ipynb`, `week3_onset_colab.ipynb`).
+  - `models/` — Model 1 (`OnsetDensityNet` + SpecAugment/Focal Loss) và Model 2 (`PatternGeneratorNet` Transformer Decoder).
+  - `postprocess/` — Snap lưới nhịp (`1/4`, `1/8`, `1/12`), kiểm tra ràng buộc vật lý tay bấm (`75ms`/cột, cân bằng 2 tay, giới hạn anchor).
+  - `pipeline.py` — Inference end-to-end từ Audio/Grid → Model 1 → Model 2 → `.osz`.
+- `scripts/` — Các script CLI cho từng giai đoạn (`01_extract_and_filter.py` .. `05_generate_map.py`).
+- `notebooks/` — Notebook chạy trên **Google Colab** (`week2_audio_colab.ipynb`, `week3_onset_colab.ipynb`, `week4_pattern_colab.ipynb`).
+- `timing/` — Đặt `TimingAnlyz 0.32.4.exe` kèm **`BASS.dll`** nếu muốn dùng tự động trên Windows khi sinh map từ nhạc mới.
 
 ## Thiết lập Môi trường Cục bộ (Windows)
 

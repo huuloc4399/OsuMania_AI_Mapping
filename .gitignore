@@ -9,9 +9,11 @@ build/
 .pytest_cache/
 .ruff_cache/
 
-# .NET helper build artifacts
+# .NET helper build artifacts & third-party timing binaries
 tools/**/bin/
 tools/**/obj/
+timing/*.exe
+timing/*.dll
 
 # Data, audio caches, checkpoints & exports
 data/

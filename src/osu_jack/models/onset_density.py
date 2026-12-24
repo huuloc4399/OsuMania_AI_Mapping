@@ -92,15 +92,17 @@ class OnsetDensityNet(nn.Module):
 
 
 class MaskedFocalLoss(nn.Module):
-    """Multi-class Focal Loss with optional class weights and padding mask."""
+    """Multi-class Focal Loss with class weights, label smoothing, and padding mask."""
 
     def __init__(
         self,
         gamma: float = 1.5,
         class_weights: torch.Tensor | None = None,
+        label_smoothing: float = 0.0,
     ) -> None:
         super().__init__()
         self.gamma = gamma
+        self.label_smoothing = label_smoothing
         if class_weights is not None:
             self.register_buffer("class_weights", class_weights.float())
         else:
@@ -122,6 +124,7 @@ class MaskedFocalLoss(nn.Module):
             logits_flat,
             targets_flat,
             weight=self.class_weights,
+            label_smoothing=self.label_smoothing,
             reduction="none",
         )
         log_pt = -F.cross_entropy(logits_flat, targets_flat, reduction="none")

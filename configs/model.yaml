@@ -7,7 +7,7 @@ model1_onset_density:
   cond_dim: 3                # [star_rating_norm, bpm_norm, step_dt_ms_norm]
   hidden_dim: 256
   num_layers: 2
-  dropout: 0.2
+  dropout: 0.35              # Tăng từ 0.2 -> 0.35 để giảm overfitting
   num_classes: 5             # 0: none, 1: single, 2: jump, 3: hand, 4: quad
 
   training:
@@ -16,9 +16,12 @@ model1_onset_density:
     batch_size: 32
     epochs: 30
     lr: 0.001
-    weight_decay: 0.0001
+    weight_decay: 0.01       # Tăng từ 0.0001 -> 0.01 (AdamW) để chống overfitting
     focal_gamma: 1.5
+    label_smoothing: 0.05    # Tránh xác suất cực đoan đẩy val_loss lên cao
     max_class_weight: 8.0    # Chặn trọng số lớp hiếm (hand/quad) để tránh nổ gradient
+    augment: true            # SpecAugment + random crop offset + gain jitter
+    early_stopping_patience: 10
     amp: true
     num_workers: 2
     seed: 42
@@ -26,14 +29,33 @@ model1_onset_density:
 model2_pattern_gen:
   architecture: transformer_decoder
   vocab_size: 16             # 2^4 trạng thái phím 4K (0000..1111)
+  in_channels: 4
+  n_mels: 80
+  audio_window: 3            # [t-1, t, t+1] quanh mỗi nốt
+  cond_dim: 3                # [star_rating_norm, bpm_norm, jack_note_ratio]
   d_model: 256
   nhead: 8
   num_layers: 4
   dim_feedforward: 512
-  dropout: 0.1
+  dropout: 0.15
   max_seq_len: 512
+
+  training:
+    seq_len: 256             # 256 hàng nốt liên tiếp / chunk
+    stride: 128
+    batch_size: 32
+    epochs: 35
+    lr: 0.0005
+    weight_decay: 0.01
+    label_smoothing: 0.05
+    early_stopping_patience: 10
+    amp: true
+    seed: 42
 
 postprocess:
   snap_divisors: [4, 8, 12]
   min_same_col_ms: 75.0      # Ngưỡng tối thiểu giữa 2 nốt cùng cột (70-80ms theo đề xuất)
   max_hand_imbalance: 0.68   # Cân bằng thao tác tay trái/phải
+  max_anchor_len: 6          # Giới hạn độ dài anchor liên tiếp trên 1 cột
+  temperature: 0.9
+  top_k: 4

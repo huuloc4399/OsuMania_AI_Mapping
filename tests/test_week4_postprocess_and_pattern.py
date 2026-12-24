@@ -1,0 +1,79 @@
+"""Unit tests for Model 1 augmentation, Model 2 event extraction, snap, and playability."""
+
+from pathlib import Path
+
+import numpy as np
+
+from osu_jack.audio.beat_tracker import run_timing_anlyz
+from osu_jack.models.dataset import augment_spec_numpy
+from osu_jack.models.pattern_dataset import (
+    extract_note_events_from_grid,
+    slice_pattern_chunk,
+)
+from osu_jack.postprocess import PlayabilityConfig, enforce_playability, snap_times_to_grid
+
+
+def test_augment_spec_preserves_shape_and_padding() -> None:
+    spec = np.ones((4, 80, 128), dtype=np.float32)
+    spec[:, :, 100:] = 0.0
+    rng = np.random.default_rng(123)
+    aug = augment_spec_numpy(spec, valid_len=100, rng=rng)
+    assert aug.shape == spec.shape
+    assert np.all(aug[:, :, 100:] == 0.0)
+    assert not np.allclose(aug[:, :, :100], spec[:, :, :100])
+
+
+def test_extract_note_events_and_slice_chunk() -> None:
+    spec = np.random.default_rng(0).normal(size=(4, 80, 50)).astype(np.float16)
+    grid_times = np.arange(50, dtype=np.float32) * 50.0  # 50ms per 1/8 beat (150 BPM)
+    density = np.zeros(50, dtype=np.uint8)
+    labels = np.zeros(50, dtype=np.uint8)
+
+    # Place 4 note events at indices 5, 7, 10, 12
+    density[[5, 7, 10, 12]] = [2, 2, 1, 3]
+    labels[[5, 7, 10, 12]] = [5, 9, 1, 11]
+
+    ev = extract_note_events_from_grid(
+        spec_grid=spec,
+        grid_times_ms=grid_times,
+        labels_4bit=labels,
+        density=density,
+        star_rating=6.0,
+        bpm=150.0,
+        jack_note_ratio=0.55,
+        audio_window=3,
+    )
+    assert ev["audio_win"].shape == (4, 4, 80, 3)
+    assert ev["prev_state"].tolist() == [0, 5, 9, 1]
+    assert ev["target_state"].tolist() == [5, 9, 1, 11]
+    assert ev["density"].tolist() == [2, 2, 1, 3]
+
+    chunk = slice_pattern_chunk(ev, start=0, seq_len=8)
+    assert int(chunk["valid_mask"].sum()) == 4
+    assert chunk["target_state"][:4].tolist() == [5, 9, 1, 11]
+
+
+def test_snap_times_to_grid() -> None:
+    # 150 BPM -> 1 beat = 400ms, 1/4 = 100ms, 1/8 = 50ms, 1/12 = 33.33ms
+    raw = [1002.0, 1098.0, 1149.0, 1234.0]
+    snapped = snap_times_to_grid(raw, bpm=150.0, offset_ms=1000.0, divisors=(4, 8, 12))
+    assert snapped == [1000, 1100, 1150, 1233]
+
+
+def test_enforce_playability_min_interval_and_anchor_cap() -> None:
+    # Same column 0 repeated every 40ms -> violates min_same_col_ms=75ms!
+    events = [(1000 + i * 40, 0b0001) for i in range(10)]
+    cfg = PlayabilityConfig(min_same_col_ms=75.0, max_hand_imbalance=0.70, max_anchor_len=4)
+    report = enforce_playability(events, cfg=cfg)
+
+    assert report.adjusted_rows > 0
+    assert report.min_col_interval_ms >= 75.0
+    assert report.max_anchor_seen <= 4
+    assert len(report.notes) == 10  # All single notes reassigned to valid columns without dropping
+
+
+def test_run_timing_anlyz_missing_dll_returns_none(tmp_path: Path) -> None:
+    fake_exe = tmp_path / "TimingAnlyz.exe"
+    fake_exe.write_bytes(b"")
+    # Missing BASS.dll -> safely returns None so pipeline falls back to librosa/manual
+    assert run_timing_anlyz(tmp_path / "song.mp3", exe_path=fake_exe) is None

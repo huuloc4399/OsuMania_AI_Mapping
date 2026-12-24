@@ -87,11 +87,17 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=0.0, help="Override learning rate.")
     parser.add_argument("--focal-gamma", type=float, default=-1.0, help="Override focal loss gamma.")
     parser.add_argument("--seq-len", type=int, default=0, help="Override chunk sequence length.")
+    parser.add_argument("--dropout", type=float, default=-1.0, help="Override model dropout.")
+    parser.add_argument("--weight-decay", type=float, default=-1.0, help="Override AdamW weight decay.")
+    parser.add_argument("--label-smoothing", type=float, default=-1.0, help="Override label smoothing.")
+    parser.add_argument("--patience", type=int, default=-1, help="Early stopping patience (0 disables).")
+    parser.add_argument("--resume-from", type=Path, default=None, help="Optional checkpoint .pt to fine-tune from.")
+    parser.add_argument("--no-augment", action="store_true", help="Disable SpecAugment & random crop.")
     parser.add_argument("--no-preload", action="store_true", help="Read .npz lazily instead of RAM.")
     args = parser.parse_args()
 
     cfg = yaml.safe_load(args.model_config.read_text(encoding="utf-8"))
-    m1_cfg = cfg["model1_onset_density"]
+    m1_cfg = dict(cfg["model1_onset_density"])
     tr_cfg = m1_cfg["training"]
 
     seed = int(tr_cfg.get("seed", 42))
@@ -102,8 +108,15 @@ def main() -> None:
     batch_size = args.batch_size or int(tr_cfg.get("batch_size", 32))
     epochs = args.epochs or int(tr_cfg.get("epochs", 30))
     lr = args.lr if args.lr > 0 else float(tr_cfg.get("lr", 1e-3))
-    weight_decay = float(tr_cfg.get("weight_decay", 1e-4))
+    weight_decay = args.weight_decay if args.weight_decay >= 0 else float(tr_cfg.get("weight_decay", 1e-2))
     focal_gamma = args.focal_gamma if args.focal_gamma >= 0 else float(tr_cfg.get("focal_gamma", 1.5))
+    label_smoothing = (
+        args.label_smoothing if args.label_smoothing >= 0 else float(tr_cfg.get("label_smoothing", 0.05))
+    )
+    dropout = args.dropout if args.dropout >= 0 else float(m1_cfg.get("dropout", 0.35))
+    m1_cfg["dropout"] = dropout
+    patience = args.patience if args.patience >= 0 else int(tr_cfg.get("early_stopping_patience", 10))
+    augment = (not args.no_augment) and bool(tr_cfg.get("augment", True))
     max_class_weight = float(tr_cfg.get("max_class_weight", 8.0))
     preload = not args.no_preload
     num_workers = 0 if preload else int(tr_cfg.get("num_workers", 2))
@@ -116,8 +129,12 @@ def main() -> None:
     if not train_items or not val_items:
         raise RuntimeError("Need non-empty train and val splits to train Model 1.")
 
-    train_ds = make_torch_onset_dataset(train_items, seq_len=seq_len, stride=stride, preload=preload)
-    val_ds = make_torch_onset_dataset(val_items, seq_len=seq_len, stride=seq_len, preload=preload)
+    train_ds = make_torch_onset_dataset(
+        train_items, seq_len=seq_len, stride=stride, preload=preload, augment=augment
+    )
+    val_ds = make_torch_onset_dataset(
+        val_items, seq_len=seq_len, stride=seq_len, preload=preload, augment=False
+    )
     test_ds = (
         make_torch_onset_dataset(test_items, seq_len=seq_len, stride=seq_len, preload=preload)
         if test_items
@@ -154,18 +171,30 @@ def main() -> None:
         cond_dim=int(m1_cfg.get("cond_dim", 3)),
         hidden_dim=int(m1_cfg.get("hidden_dim", 256)),
         num_layers=int(m1_cfg.get("num_layers", 2)),
-        dropout=float(m1_cfg.get("dropout", 0.2)),
+        dropout=dropout,
         num_classes=int(m1_cfg.get("num_classes", 5)),
     ).to(device)
 
-    criterion = MaskedFocalLoss(gamma=focal_gamma, class_weights=class_weights.to(device))
+    if args.resume_from is not None:
+        resume_ckpt = torch.load(args.resume_from, map_location=device, weights_only=False)
+        model.load_state_dict(resume_ckpt["model_state"])
+        print(f"Resumed weights from: {args.resume_from}")
+
+    criterion = MaskedFocalLoss(
+        gamma=focal_gamma,
+        class_weights=class_weights.to(device),
+        label_smoothing=label_smoothing,
+    )
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
     scaler = torch.amp.GradScaler("cuda", enabled=amp_enabled)
 
     args.save_dir.mkdir(parents=True, exist_ok=True)
     history_path = args.save_dir / "train_history.jsonl"
+    if history_path.exists():
+        history_path.unlink()
     best_score = -1.0
+    no_improve = 0
 
     for epoch in range(1, epochs + 1):
         model.train()
@@ -217,7 +246,13 @@ def main() -> None:
         torch.save(ckpt_payload, args.save_dir / "last_onset.pt")
         if score > best_score:
             best_score = score
+            no_improve = 0
             torch.save(ckpt_payload, args.save_dir / "best_onset.pt")
+        else:
+            no_improve += 1
+            if patience > 0 and no_improve >= patience:
+                print(f"Early stopping at epoch {epoch} (no improvement for {patience} epochs).")
+                break
 
     if test_ds is not None and len(test_ds) > 0:
         best_ckpt = torch.load(args.save_dir / "best_onset.pt", map_location=device, weights_only=False)
