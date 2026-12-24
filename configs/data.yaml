@@ -1,0 +1,29 @@
+# Cấu hình lọc & chuẩn hóa tập dữ liệu osu!mania 4K Jack (MVP)
+
+osu_lazer:
+  # Đường dẫn mặc định (được đọc tự động từ %APPDATA%\osu\storage.ini nếu để null)
+  storage_path: null
+
+filter:
+  mode: 3                    # 3 = osu!mania
+  key_count: 4               # 4K
+  max_ln_ratio: 0.05         # Tỷ lệ Long Note tối đa cho phép (0.05 = gần như thuần Rice)
+  min_notes: 200             # Bỏ qua map quá ngắn / practice diff rỗng
+  min_bpm: 130.0             # Dải BPM chuẩn Jack theo đề xuất (130-200 BPM)
+  max_bpm: 200.0
+
+jack_metrics:
+  # Hai nốt liên tiếp trên cùng một cột được tính là Jack nếu khoảng cách <= max_jack_beats hoặc <= max_jack_ms
+  max_jack_beats: 0.26       # <= 1/4 beat (ví dụ 16th note ở 4/4)
+  max_jack_ms: 210.0         # Ngưỡng trần tuyệt đối (ms)
+  min_jack_ms: 40.0          # Lọc nhiễu nốt trùng timestamp lỗi
+  min_jack_density: 0.30     # Tỷ lệ tối thiểu nốt tham gia cấu trúc Jack trên tổng số nốt
+  max_stream_ratio: 0.60     # Loại trừ map thuần stream/jumpstream
+
+curation:
+  single_bpm_only: true      # MVP ưu tiên map 1 BPM cố định để căn lưới nhịp sạch 100%
+  min_star_rating: 3.0       # Loại map quá dễ / trống nhịp nhiều
+  max_star_rating: 9.0       # Loại map bất khả thi / spam cực đoan
+  exclude_rate_edits: true   # Loại bản [1.05x]/[x1.1] để tránh lặp bài hát và audio méo pitch
+  max_maps_per_audio: 2      # Tối đa 2 độ khó / 1 file audio để tránh lệch phân bố train/val
+  max_total_maps: 950        # Mục tiêu MVP 500-1.000 map tinh chọn cho Google Colab (lấy mẫu đều theo Star Rating)

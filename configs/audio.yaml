@@ -1,0 +1,25 @@
+# Cấu hình trích xuất đặc trưng âm thanh 4 kênh (Tuần 2 - Google Colab)
+
+demucs:
+  model_name: htdemucs
+  stems: [drums, bass, vocals, other]
+  device: cuda
+  shifts: 1                  # 1 cho tốc độ nhanh trên Colab; tăng 2 nếu muốn chất lượng cao hơn
+  overlap: 0.25
+
+spectrogram:
+  sample_rate: 44100
+  n_fft: 2048
+  hop_length: 512            # ~11.6 ms/frame ở 44.1 kHz
+  n_mels: 80
+  f_min: 20.0
+  f_max: 16000.0
+
+grid:
+  subdivision: 8             # 8 bước/beat (lưới 1/8 beat; bước chẵn = 1/4 beat)
+  snap_tolerance_ratio: 0.5  # Dung sai khớp nốt vào bước lưới gần nhất
+
+cache:
+  dtype: float16             # Giảm 50% dung lượng lưu trữ trên Google Drive (~2-3 MB/bài)
+  save_raw_stems: false      # Không lưu WAV 4 stems thô để tránh đầy Google Drive
+  save_audio_mel: true       # Lưu cache Mel 4 kênh theo audio_hash để tái sử dụng cho nhiều diff

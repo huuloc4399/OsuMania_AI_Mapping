@@ -1,0 +1,33 @@
+# Python & Virtualenv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# .NET helper build artifacts
+tools/**/bin/
+tools/**/obj/
+
+# Data, audio caches, checkpoints & exports
+data/
+checkpoints/
+outputs/
+*.osz
+*.npy
+*.npz
+*.pt
+*.ckpt
+*.realm
+*.realm.lock
+*.realm.management/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
