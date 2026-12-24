@@ -114,6 +114,7 @@ def main() -> None:
     else:
         raise ValueError("Provide either --audio OR (--manifest, --maps-cache-dir, --dataset-dir).")
 
+    stem_bal = tuple(float(x) for x in post_cfg.get("stem_balance", [1.0, 0.80, 1.20, 1.15]))
     res = generate_jack_beatmap(
         spec_grid=spec_grid,
         grid_times_ms=grid_times_ms,
@@ -131,10 +132,17 @@ def main() -> None:
         top_k=args.top_k,
         snap_divisors=snap_divs,
         playability_cfg=play_cfg,
+        stem_balance=stem_bal,
         kiai_sr_boost=float(post_cfg.get("kiai_sr_boost", 0.8)),
         kiai_density_boost=float(post_cfg.get("kiai_density_boost", 0.70)),
+        kiai_smooth_steps=int(post_cfg.get("kiai_smooth_steps", 64)),
+        kiai_min_steps=int(post_cfg.get("kiai_min_steps", 64)),
+        kiai_min_gap_steps=int(post_cfg.get("kiai_min_gap_steps", 48)),
+        kiai_chordjack_bias=float(post_cfg.get("kiai_chordjack_bias", 0.75)),
         phrase_steps=int(post_cfg.get("phrase_steps", 32)),
         phrase_similarity=args.phrase_similarity,
+        phrase_preserve_prob=float(post_cfg.get("phrase_preserve_prob", 0.85)),
+        phrase_tail_keep_steps=int(post_cfg.get("phrase_tail_keep_steps", 8)),
         title=title,
         artist=artist,
         version=f"AI-Jack-SR{args.star_rating:.1f}",

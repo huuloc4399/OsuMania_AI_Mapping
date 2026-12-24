@@ -60,7 +60,14 @@ postprocess:
   onset_threshold: 0.42      # Ngưỡng nhận nốt ở map >=6* (tránh trống đoạn vô lý)
   temperature: 0.55          # Giảm độ ngẫu nhiên để pattern bám bài hát & nhất quán hơn
   top_k: 3
+  stem_balance: [1.0, 0.80, 1.20, 1.15]  # Cân bằng [drums, bass, vocals, other] để không quá phụ thuộc bass
   kiai_sr_boost: 0.8         # Tăng SR điều kiện ở đoạn highlight (kiai)
-  kiai_density_boost: 0.70   # Làm dày mật độ note ở đoạn cao trào
+  kiai_density_boost: 0.70   # Làm dày mật độ chord ở đoạn cao trào
+  kiai_smooth_steps: 64      # Làm mượt ~8 beats để Kiai kéo dài tự nhiên
+  kiai_min_steps: 64         # Mỗi đoạn Kiai tối thiểu ~2 ô nhịp
+  kiai_min_gap_steps: 48     # Gộp các đoạn Kiai bị ngắt quãng ngắn (< 1.5 ô nhịp)
+  kiai_chordjack_bias: 0.75  # Ưu tiên xếp chordjack (giữ cột lặp trên Jump/Hand) trong Kiai
   phrase_steps: 32           # 32 bước = 1 ô nhịp 4/4 (lưới 1/8 beat)
-  phrase_similarity: 0.90    # Ngưỡng cosine tương đồng nhạc để tái sử dụng/đảo gương pattern
+  phrase_similarity: 0.90    # Ngưỡng cosine tương đồng nhạc để tái sử dụng/biến tấu pattern
+  phrase_preserve_prob: 0.85 # Giữ ~85% khung motif, chừa ~15% biến tấu ngẫu nhiên
+  phrase_tail_keep_steps: 8  # Giữ 1 beat cuối của ô nhịp từ Model 2 để tạo fill chuyển đoạn

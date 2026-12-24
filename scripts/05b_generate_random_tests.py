@@ -42,6 +42,7 @@ def main() -> None:
     model1 = load_model1(args.model1, device)
     model2, audio_window = load_model2(args.model2, device)
 
+    stem_bal = tuple(float(x) for x in post_cfg.get("stem_balance", [1.0, 0.80, 1.20, 1.15]))
     summaries = generate_random_test_maps(
         manifest_path=args.manifest,
         maps_cache_dir=args.maps_cache_dir,
@@ -59,10 +60,17 @@ def main() -> None:
         top_k=int(post_cfg.get("top_k", 3)),
         snap_divisors=snap_divs,
         playability_cfg=play_cfg,
+        stem_balance=stem_bal,
         kiai_sr_boost=float(post_cfg.get("kiai_sr_boost", 0.8)),
         kiai_density_boost=float(post_cfg.get("kiai_density_boost", 0.70)),
+        kiai_smooth_steps=int(post_cfg.get("kiai_smooth_steps", 64)),
+        kiai_min_steps=int(post_cfg.get("kiai_min_steps", 64)),
+        kiai_min_gap_steps=int(post_cfg.get("kiai_min_gap_steps", 48)),
+        kiai_chordjack_bias=float(post_cfg.get("kiai_chordjack_bias", 0.75)),
         phrase_steps=int(post_cfg.get("phrase_steps", 32)),
         phrase_similarity=float(post_cfg.get("phrase_similarity", 0.90)),
+        phrase_preserve_prob=float(post_cfg.get("phrase_preserve_prob", 0.85)),
+        phrase_tail_keep_steps=int(post_cfg.get("phrase_tail_keep_steps", 8)),
         seed=None if args.seed < 0 else args.seed,
     )
     print(json.dumps(summaries, indent=2, ensure_ascii=False))

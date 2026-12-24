@@ -108,6 +108,11 @@ def augment_spec_numpy(
     gains = rng.uniform(0.85, 1.15, size=(n_ch, 1, 1)).astype(np.float32)
     out[:, :, :valid_len] *= gains
 
+    # Stem channel dropout (15% chance) so the model does not over-rely on bass alone
+    if n_ch >= 4 and float(rng.random()) < 0.15:
+        drop_ch = int(rng.integers(0, n_ch))
+        out[drop_ch, :, :valid_len] *= 0.15
+
     # Frequency masking (1-2 bands)
     for _ in range(int(rng.integers(1, 3))):
         f_w = int(rng.integers(4, 13))

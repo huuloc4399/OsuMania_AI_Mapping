@@ -15,6 +15,7 @@ from osu_jack.postprocess import (
     PlayabilityConfig,
     apply_phrase_consistency,
     compute_energy_envelope,
+    detect_kiai_sections,
     enforce_playability,
     mirror_4bit_state,
     snap_times_to_grid,
@@ -157,7 +158,30 @@ def test_energy_envelope_and_phrase_mirroring() -> None:
         spec_grid=spec,
         phrase_steps=32,
         similarity_threshold=0.90,
+        preserve_prob=1.0,
+        tail_keep_steps=8,
+        seed=42,
     )
     assert copied >= 1
-    assert out[64] == mirror_4bit_state(0b0001)
-    assert out[68] == mirror_4bit_state(0b0101)
+    # Phrase variation preserves chord density (popcount) while permuting columns
+    assert int(out[64]).bit_count() == 1
+    assert int(out[68]).bit_count() == 2
+
+
+def test_detect_kiai_sections_sustained_and_bridges_gaps() -> None:
+    # Two long high-energy sections separated by a brief 16-step dip should merge into one Kiai
+    env = np.zeros(300, dtype=np.float32)
+    env[20:40] = 0.70   # tiny 20-step spike (< 64) -> should be ignored
+    env[80:160] = 0.75  # 80 steps high
+    env[160:180] = 0.40 # 20-step dip (< 48) -> should be bridged
+    env[180:260] = 0.80 # 80 steps high
+
+    kiai = detect_kiai_sections(
+        env,
+        enter_thresh=0.62,
+        exit_thresh=0.48,
+        min_kiai_steps=64,
+        min_gap_steps=48,
+    )
+    assert not np.any(kiai[20:40])
+    assert np.all(kiai[80:260])

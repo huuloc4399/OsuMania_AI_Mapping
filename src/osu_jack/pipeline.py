@@ -32,6 +32,7 @@ from osu_jack.postprocess import (
     PlayabilityReport,
     apply_phrase_consistency,
     compute_energy_envelope,
+    detect_kiai_sections,
     enforce_playability,
     snap_times_to_grid,
 )
@@ -90,6 +91,7 @@ def _predict_onset_and_density(
     logits: np.ndarray,
     onset_threshold: float | None,
     energy_env: np.ndarray | None = None,
+    is_kiai: np.ndarray | None = None,
     kiai_density_boost: float = 0.70,
 ) -> tuple[np.ndarray, np.ndarray]:
     adj = logits.astype(np.float32).copy()
@@ -98,6 +100,14 @@ def _predict_onset_and_density(
         delta = (energy_env - 0.5) * kiai_density_boost
         adj[:, 2:] += delta[:, None]
         adj[:, 0] -= 0.35 * delta
+
+    if is_kiai is not None and len(is_kiai) == len(adj) and kiai_density_boost > 0:
+        # Inside sustained Kiai sections, strongly favor chordjacks (jump/hand/quad) over lone singles
+        k_mask = is_kiai.astype(bool)
+        adj[k_mask, 1] -= 0.25 * kiai_density_boost
+        adj[k_mask, 2] += 1.25 * kiai_density_boost
+        adj[k_mask, 3] += 1.25 * kiai_density_boost
+        adj[k_mask, 4] += 0.70 * kiai_density_boost
 
     shifted = adj - adj.max(axis=-1, keepdims=True)
     probs = np.exp(shifted) / np.exp(shifted).sum(axis=-1, keepdims=True)
@@ -157,16 +167,23 @@ def generate_jack_beatmap(
     top_k: int = 3,
     snap_divisors: tuple[int, ...] = (4, 8, 12),
     playability_cfg: PlayabilityConfig | None = None,
+    stem_balance: tuple[float, float, float, float] = (1.0, 0.80, 1.20, 1.15),
     kiai_sr_boost: float = 0.8,
     kiai_density_boost: float = 0.70,
+    kiai_smooth_steps: int = 64,
+    kiai_min_steps: int = 64,
+    kiai_min_gap_steps: int = 48,
+    kiai_chordjack_bias: float = 0.75,
     phrase_steps: int = 32,
     phrase_similarity: float = 0.90,
+    phrase_preserve_prob: float = 0.85,
+    phrase_tail_keep_steps: int = 8,
     title: str = "AI Jack 4K",
     artist: str = "Unknown",
     version: str = "AI Jack",
     seed: int | None = None,
 ) -> GenerationResult:
-    """Runs Model 1 -> Model 2 -> Phrase Mirroring -> Snap -> Playability Check."""
+    """Runs Model 1 -> Model 2 -> Phrase Variation -> Snap -> Playability Check."""
     device = next(model1.parameters()).device
     if seed is not None:
         torch.manual_seed(seed)
@@ -174,9 +191,20 @@ def generate_jack_beatmap(
             torch.cuda.manual_seed_all(seed)
     n_steps = spec_grid.shape[-1]
 
-    energy_env = compute_energy_envelope(spec_grid, smooth_steps=16)
-    is_kiai = energy_env >= 0.65
+    # Analyze structure & Kiai on original normalized spectrogram across all 4 stems
+    energy_env = compute_energy_envelope(spec_grid, smooth_steps=kiai_smooth_steps)
+    is_kiai = detect_kiai_sections(
+        energy_env,
+        enter_thresh=0.62,
+        exit_thresh=0.48,
+        min_kiai_steps=kiai_min_steps,
+        min_gap_steps=kiai_min_gap_steps,
+    )
     kiai_ratio = float(np.mean(is_kiai)) if len(is_kiai) else 0.0
+
+    # Re-balance stem channels at inference so vocals/melody (other) aren't drowned by bass
+    bal = np.array(stem_balance[: spec_grid.shape[0]], dtype=np.float32)[:, None, None]
+    spec_balanced = spec_grid.astype(np.float32) * bal
 
     effective_sr = np.clip(
         star_rating + kiai_sr_boost * (energy_env - 0.5) * 2.0,
@@ -189,7 +217,7 @@ def generate_jack_beatmap(
     cond1[:, 1] = bpm / 200.0
     cond1[:, 2] = step_dt_ms.astype(np.float32) / 150.0
 
-    spec_t = torch.from_numpy(spec_grid.astype(np.float32)).unsqueeze(0).to(device)
+    spec_t = torch.from_numpy(spec_balanced).unsqueeze(0).to(device)
     cond1_t = torch.from_numpy(cond1).unsqueeze(0).to(device)
     logits1 = model1(spec_t, cond1_t)[0].cpu().numpy()
 
@@ -197,6 +225,7 @@ def generate_jack_beatmap(
         logits1,
         onset_threshold=onset_threshold,
         energy_env=energy_env,
+        is_kiai=is_kiai,
         kiai_density_boost=kiai_density_boost,
     )
     onset_indices = np.flatnonzero(on_mask)
@@ -222,7 +251,7 @@ def generate_jack_beatmap(
 
     dummy_labels = np.zeros(n_steps, dtype=np.uint8)
     ev = extract_note_events_from_grid(
-        spec_grid=spec_grid,
+        spec_grid=spec_balanced,
         grid_times_ms=grid_times_ms,
         labels_4bit=dummy_labels,
         density=pred_density,
@@ -233,6 +262,9 @@ def generate_jack_beatmap(
         event_indices=onset_indices,
     )
     ev["cond"][:, 0] = effective_sr[onset_indices] / 10.0
+    ev_kiai = is_kiai[onset_indices]
+    ev["cond"][ev_kiai, 2] = np.clip(jack_ratio_target + 0.18, 0.0, 0.92)
+    cj_bias = np.where(ev_kiai, float(kiai_chordjack_bias), 0.0).astype(np.float32)
 
     states_4bit, _ = model2.generate(
         audio_win=torch.from_numpy(ev["audio_win"]).to(device),
@@ -241,9 +273,10 @@ def generate_jack_beatmap(
         cond=torch.from_numpy(ev["cond"]).to(device),
         temperature=temperature,
         top_k=top_k,
+        chordjack_bias=cj_bias,
     )
 
-    # Project states onto grid so repeated musical phrases can be mirrored/reused consistently
+    # Project states onto grid so repeated musical phrases can be varied organically
     state_grid = np.zeros(n_steps, dtype=np.int64)
     state_grid[onset_indices] = states_4bit
     copied_phrases = 0
@@ -253,6 +286,9 @@ def generate_jack_beatmap(
             spec_grid=spec_grid,
             phrase_steps=phrase_steps,
             similarity_threshold=phrase_similarity,
+            preserve_prob=phrase_preserve_prob,
+            tail_keep_steps=phrase_tail_keep_steps,
+            seed=seed,
         )
 
     active_indices = np.flatnonzero(state_grid > 0)
@@ -316,10 +352,17 @@ def generate_random_test_maps(
     top_k: int = 3,
     snap_divisors: tuple[int, ...] = (4, 8, 12),
     playability_cfg: PlayabilityConfig | None = None,
+    stem_balance: tuple[float, float, float, float] = (1.0, 0.80, 1.20, 1.15),
     kiai_sr_boost: float = 0.8,
     kiai_density_boost: float = 0.70,
+    kiai_smooth_steps: int = 64,
+    kiai_min_steps: int = 64,
+    kiai_min_gap_steps: int = 48,
+    kiai_chordjack_bias: float = 0.75,
     phrase_steps: int = 32,
     phrase_similarity: float = 0.90,
+    phrase_preserve_prob: float = 0.85,
+    phrase_tail_keep_steps: int = 8,
     seed: int | None = None,
 ) -> list[dict]:
     """Randomly samples songs & generation settings and exports N distinct .osz test maps."""
@@ -370,10 +413,17 @@ def generate_random_test_maps(
             top_k=top_k,
             snap_divisors=snap_divisors,
             playability_cfg=playability_cfg,
+            stem_balance=stem_balance,
             kiai_sr_boost=kiai_sr_boost,
             kiai_density_boost=kiai_density_boost,
+            kiai_smooth_steps=kiai_smooth_steps,
+            kiai_min_steps=kiai_min_steps,
+            kiai_min_gap_steps=kiai_min_gap_steps,
+            kiai_chordjack_bias=kiai_chordjack_bias,
             phrase_steps=phrase_steps,
             phrase_similarity=phrase_similarity,
+            phrase_preserve_prob=phrase_preserve_prob,
+            phrase_tail_keep_steps=phrase_tail_keep_steps,
             title=title,
             artist=artist,
             version=f"AI-Jack-SR{sr:.1f}-J{jr:.2f}",

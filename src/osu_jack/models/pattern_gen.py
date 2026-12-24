@@ -132,8 +132,9 @@ class PatternGeneratorNet(nn.Module):
         density: torch.Tensor,
         delta_t: torch.Tensor,
         cond: torch.Tensor,
-        temperature: float = 0.9,
-        top_k: int = 4,
+        temperature: float = 0.55,
+        top_k: int = 3,
+        chordjack_bias: np.ndarray | float = 0.0,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Autoregressively decodes 4-bit states constrained to target chord density.
 
@@ -142,6 +143,8 @@ class PatternGeneratorNet(nn.Module):
             density: (N_ev,) int64 in {1..4}
             delta_t: (N_ev,) float32
             cond: (N_ev, 3) float32
+            chordjack_bias: Optional scalar or (N_ev,) bonus encouraging chord overlap
+                (chordjack) with the previous row during Kiai highlight sections.
 
         Returns:
             states: (N_ev,) int64 in {1..15}
@@ -156,6 +159,7 @@ class PatternGeneratorNet(nn.Module):
         states = np.zeros(n_ev, dtype=np.int64)
         all_probs = np.zeros((n_ev, self.vocab_size), dtype=np.float32)
         popcount_t = torch.from_numpy(POPCOUNT_LUT).to(device)
+        state_idx_t = torch.arange(self.vocab_size, device=device, dtype=torch.long)
 
         ctx_max = min(self.max_seq_len, 256)
         for idx in range(n_ev):
@@ -181,6 +185,18 @@ class PatternGeneratorNet(nn.Module):
             logits = self.forward(a_ctx, p_ctx, d_ctx, dt_ctx, c_ctx)[0, -1]  # (16,)
             valid_states = popcount_t == d_target
             logits = logits.masked_fill(~valid_states, -1e9)
+
+            # Encourage chordjack (overlapping column jacks on multi-note chords) when requested
+            bias_val = (
+                float(chordjack_bias[idx])
+                if isinstance(chordjack_bias, np.ndarray)
+                else float(chordjack_bias)
+            )
+            if bias_val > 0.0 and d_target >= 2 and idx > 0:
+                prev_s = int(states[idx - 1])
+                if prev_s > 0:
+                    has_jack_overlap = (state_idx_t & prev_s) != 0
+                    logits = logits + has_jack_overlap.to(logits.dtype) * bias_val
 
             probs_t = F.softmax(logits, dim=-1)
             all_probs[idx] = probs_t.cpu().numpy()
