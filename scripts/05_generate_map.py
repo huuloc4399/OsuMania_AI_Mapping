@@ -17,6 +17,7 @@ from osu_jack.audio.features import SpectrogramConfig, compute_4ch_log_mel
 from osu_jack.audio.grid import align_mel_to_grid, build_beat_grid
 from osu_jack.audio.separator import DemucsSeparator
 from osu_jack.osu_io import package_osz, write_osu_file
+from osu_jack.osu_io.lazer import sanitize_filename
 from osu_jack.osu_io.models import BeatmapData, TimingPoint
 from osu_jack.pipeline import generate_jack_beatmap, load_model1, load_model2
 from osu_jack.postprocess import PlayabilityConfig
@@ -149,7 +150,8 @@ def main() -> None:
     )
 
     with tempfile.TemporaryDirectory() as tmp:
-        osu_path = Path(tmp) / f"{title}_AI_Jack.osu"
+        osu_name = sanitize_filename(f"{title}_AI_Jack") + ".osu"
+        osu_path = Path(tmp) / osu_name
         write_osu_file(res.beatmap, osu_path)
         package_osz([osu_path], audio_path, args.out_osz)
 
