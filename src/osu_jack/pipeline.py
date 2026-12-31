@@ -48,6 +48,72 @@ class GenerationResult:
     kiai_ratio: float = 0.0
 
 
+def prepare_audio_grid_from_file(
+    audio_path: Path,
+    audio_cfg: dict,
+    device: str | torch.device = "cuda",
+    manual_bpm: float | None = None,
+    manual_offset_ms: float | None = None,
+    use_timing_anlyz: bool = True,
+    separator: object | None = None,
+    stems_cache: tuple[torch.Tensor, int] | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float, tuple[torch.Tensor, int]]:
+    """Separates 4 stems (or reuses cached stems) and aligns Log-Mel to the beat grid."""
+    from osu_jack.audio.beat_tracker import estimate_bpm_and_offset
+    from osu_jack.audio.features import SpectrogramConfig, compute_4ch_log_mel
+    from osu_jack.audio.grid import align_mel_to_grid, build_beat_grid
+    from osu_jack.audio.separator import DemucsSeparator
+
+    spec_cfg = SpectrogramConfig.from_dict(audio_cfg)
+    subdivision = int(audio_cfg.get("grid", {}).get("subdivision", 8))
+    demucs_cfg = audio_cfg.get("demucs", {})
+
+    bpm, offset_ms = estimate_bpm_and_offset(
+        audio_path,
+        manual_bpm=manual_bpm,
+        manual_offset_ms=manual_offset_ms,
+        use_timing_anlyz=use_timing_anlyz,
+    )
+
+    if stems_cache is None:
+        sep = separator or DemucsSeparator(
+            model_name=str(demucs_cfg.get("model_name", "htdemucs")),
+            device=str(device),
+            shifts=int(demucs_cfg.get("shifts", 1)),
+            overlap=float(demucs_cfg.get("overlap", 0.25)),
+        )
+        stems, stems_sr = sep.separate_file(audio_path)
+    else:
+        stems, stems_sr = stems_cache
+
+    mel_4ch, duration_ms = compute_4ch_log_mel(stems, stems_sr, spec_cfg)
+    dummy_bm = BeatmapData(
+        timing_points=[TimingPoint(time=offset_ms, beat_length=60000.0 / bpm, uninherited=True)]
+    )
+    grid_times_ms, step_dt_ms = build_beat_grid(
+        dummy_bm, duration_ms=duration_ms, subdivision=subdivision
+    )
+    spec_grid = align_mel_to_grid(
+        mel_4ch, grid_times_ms, sample_rate=spec_cfg.sample_rate, hop_length=spec_cfg.hop_length
+    )
+    return spec_grid, grid_times_ms, step_dt_ms, bpm, offset_ms, (stems, stems_sr)
+
+
+def export_generation_to_osz(
+    result: GenerationResult,
+    audio_path: Path,
+    out_osz: Path,
+    osu_stem: str | None = None,
+) -> Path:
+    """Writes .osu into a temporary directory and packages the .osz archive cleanly."""
+    stem = osu_stem or result.beatmap.metadata.get("Title") or audio_path.stem
+    osu_name = sanitize_filename(f"{stem}_AI_Jack") + ".osu"
+    with tempfile.TemporaryDirectory() as tmp:
+        osu_path = Path(tmp) / osu_name
+        write_osu_file(result.beatmap, osu_path)
+        return package_osz([osu_path], audio_path, out_osz)
+
+
 def load_model1(ckpt_path: Path, device: torch.device) -> OnsetDensityNet:
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
     m = ckpt["model_config"]

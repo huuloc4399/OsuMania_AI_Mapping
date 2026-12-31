@@ -57,3 +57,12 @@ python scripts/02_extract_audio.py --dataset-dir /content/filtered_jack --cache-
 .\.venv\Scripts\python.exe -m pytest -v
 .\.venv\Scripts\ruff.exe check src tests scripts
 ```
+
+## Chạy App Desktop Cục bộ trên Windows
+
+1. Chạy file `setup_windows.bat` (cài PyTorch CUDA/CPU + Demucs + Librosa vào `.venv`).
+2. Tải 2 file checkpoint đã train từ Google Drive đặt vào đúng vị trí:
+   - `checkpoints/exp_reg_aug/best_onset.pt`
+   - `checkpoints/model2_m2_default/best_pattern.pt`
+3. *(Tùy chọn)* Chép thêm `BASS.dll` vào `timing/` cạnh `TimingAnlyz 0.32.4.exe` để tự dò BPM/Offset bằng TimingAnlyz (nếu không có sẽ tự dùng `librosa`).
+4. Nhấp đúp `run_app.bat` (hoặc chạy `.\.venv\Scripts\python.exe scripts\launch_app.py`) để chọn bài hát `.mp3`/`.ogg`/`.wav`, tùy chỉnh Star Rating/Jack Ratio, tạo file `.osz` và bấm **Mở thẳng trong osu!lazer**.

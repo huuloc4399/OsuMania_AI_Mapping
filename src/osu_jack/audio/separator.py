@@ -65,9 +65,16 @@ class DemucsSeparator:
         self._ensure_loaded()
         assert self._model is not None
 
-        data, sr = sf.read(str(audio_path), dtype="float32", always_2d=True)
-        # sf.read returns (samples, channels) -> transpose to (channels, samples)
-        wav = torch.from_numpy(data.T.copy())
+        try:
+            data, sr = sf.read(str(audio_path), dtype="float32", always_2d=True)
+            # sf.read returns (samples, channels) -> transpose to (channels, samples)
+            wav = torch.from_numpy(data.T.copy())
+        except (sf.LibsndfileError, RuntimeError, OSError):
+            import librosa
+
+            y, sr = librosa.load(str(audio_path), sr=None, mono=False)
+            wav_np = y[None, :] if y.ndim == 1 else y
+            wav = torch.from_numpy(wav_np.astype("float32", copy=False))
         if wav.shape[0] == 1:
             wav = wav.repeat(2, 1)
         elif wav.shape[0] > 2:
@@ -98,4 +105,6 @@ class DemucsSeparator:
         source_names = list(self._model.sources)
         order_idx = [source_names.index(name) for name in STEM_ORDER]
         ordered = sources[order_idx].cpu()
+        if str(self.device).startswith("cuda"):
+            torch.cuda.empty_cache()
         return ordered, target_sr

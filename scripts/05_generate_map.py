@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
@@ -12,14 +11,13 @@ import numpy as np
 import torch
 import yaml
 
-from osu_jack.audio.beat_tracker import estimate_bpm_and_offset
-from osu_jack.audio.features import SpectrogramConfig, compute_4ch_log_mel
-from osu_jack.audio.grid import align_mel_to_grid, build_beat_grid
-from osu_jack.audio.separator import DemucsSeparator
-from osu_jack.osu_io import package_osz, write_osu_file
-from osu_jack.osu_io.lazer import sanitize_filename
-from osu_jack.osu_io.models import BeatmapData, TimingPoint
-from osu_jack.pipeline import generate_jack_beatmap, load_model1, load_model2
+from osu_jack.pipeline import (
+    export_generation_to_osz,
+    generate_jack_beatmap,
+    load_model1,
+    load_model2,
+    prepare_audio_grid_from_file,
+)
 from osu_jack.postprocess import PlayabilityConfig
 
 
@@ -43,6 +41,9 @@ def main() -> None:
     parser.add_argument("--bpm", type=float, default=None)
     parser.add_argument("--offset-ms", type=float, default=None)
     parser.add_argument("--no-timing-anlyz", action="store_true")
+    parser.add_argument("--title", type=str, default=None)
+    parser.add_argument("--artist", type=str, default=None)
+    parser.add_argument("--seed", type=int, default=None)
 
     # Mode B: Fast generation from cached test split
     parser.add_argument("--manifest", type=Path, default=None)
@@ -62,32 +63,18 @@ def main() -> None:
     model2, audio_window = load_model2(args.model2, device)
 
     if args.audio is not None:
-        audio_cfg = yaml.safe_load(args.audio_config.read_text(encoding="utf-8"))
-        spec_cfg = SpectrogramConfig.from_dict(audio_cfg)
-        subdivision = int(audio_cfg.get("grid", {}).get("subdivision", 8))
-
-        bpm, offset_ms = estimate_bpm_and_offset(
-            args.audio,
+        audio_cfg = yaml.safe_load(args.model_config.parent.joinpath(args.audio_config.name).read_text(encoding="utf-8")) if not args.audio_config.exists() else yaml.safe_load(args.audio_config.read_text(encoding="utf-8"))
+        spec_grid, grid_times_ms, step_dt_ms, bpm, offset_ms, _ = prepare_audio_grid_from_file(
+            audio_path=args.audio,
+            audio_cfg=audio_cfg,
+            device=device,
             manual_bpm=args.bpm,
             manual_offset_ms=args.offset_ms,
             use_timing_anlyz=not args.no_timing_anlyz,
         )
-        separator = DemucsSeparator(device=str(device))
-        stems, stems_sr = separator.separate_file(args.audio)
-        mel_4ch, duration_ms = compute_4ch_log_mel(stems, stems_sr, spec_cfg)
-
-        dummy_bm = BeatmapData(
-            timing_points=[TimingPoint(time=offset_ms, beat_length=60000.0 / bpm, uninherited=True)]
-        )
-        grid_times_ms, step_dt_ms = build_beat_grid(
-            dummy_bm, duration_ms=duration_ms, subdivision=subdivision
-        )
-        spec_grid = align_mel_to_grid(
-            mel_4ch, grid_times_ms, sample_rate=spec_cfg.sample_rate, hop_length=spec_cfg.hop_length
-        )
         audio_path = args.audio
-        title = args.audio.stem
-        artist = "AI Generated"
+        title = args.title.strip() if args.title and args.title.strip() else args.audio.stem
+        artist = args.artist.strip() if args.artist and args.artist.strip() else "AI Generated"
     elif args.manifest and args.maps_cache_dir and args.dataset_dir:
         recs = [
             json.loads(line)
@@ -147,13 +134,10 @@ def main() -> None:
         title=title,
         artist=artist,
         version=f"AI-Jack-SR{args.star_rating:.1f}",
+        seed=args.seed,
     )
 
-    with tempfile.TemporaryDirectory() as tmp:
-        osu_name = sanitize_filename(f"{title}_AI_Jack") + ".osu"
-        osu_path = Path(tmp) / osu_name
-        write_osu_file(res.beatmap, osu_path)
-        package_osz([osu_path], audio_path, args.out_osz)
+    export_generation_to_osz(res, audio_path=audio_path, out_osz=args.out_osz, osu_stem=title)
 
     summary = {
         "out_osz": str(args.out_osz),
