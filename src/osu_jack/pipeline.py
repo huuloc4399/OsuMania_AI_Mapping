@@ -27,6 +27,7 @@ from osu_jack.osu_io import (
     write_osu_file,
 )
 from osu_jack.osu_io.lazer import sanitize_filename
+from osu_jack.osu_io.writer import package_or_merge_osz
 from osu_jack.postprocess import (
     PlayabilityConfig,
     PlayabilityReport,
@@ -104,14 +105,16 @@ def export_generation_to_osz(
     audio_path: Path,
     out_osz: Path,
     osu_stem: str | None = None,
+    merge_existing: bool = False,
 ) -> Path:
-    """Writes .osu into a temporary directory and packages the .osz archive cleanly."""
-    stem = osu_stem or result.beatmap.metadata.get("Title") or audio_path.stem
-    osu_name = sanitize_filename(f"{stem}_AI_Jack") + ".osu"
-    with tempfile.TemporaryDirectory() as tmp:
-        osu_path = Path(tmp) / osu_name
-        write_osu_file(result.beatmap, osu_path)
-        return package_osz([osu_path], audio_path, out_osz)
+    """Writes .osu and packages it into out_osz, preserving same-song diffs if requested."""
+    return package_or_merge_osz(
+        beatmap=result.beatmap,
+        audio_path=audio_path,
+        out_osz=out_osz,
+        osu_stem=osu_stem,
+        merge_existing=merge_existing,
+    )
 
 
 def load_model1(ckpt_path: Path, device: torch.device) -> OnsetDensityNet:

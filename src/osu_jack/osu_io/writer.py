@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import tempfile
 import zipfile
 from collections.abc import Iterable
 from pathlib import Path
 
+from .lazer import sanitize_filename
 from .models import BeatmapData, HitObject, TimingPoint
 
 
@@ -169,6 +171,28 @@ def build_mania_4k_beatmap(
     )
 
 
+def list_osz_difficulties(osz_path: Path) -> list[str]:
+    """Returns difficulty Version names of all .osu charts inside an existing .osz archive."""
+    if not osz_path.is_file():
+        return []
+    versions: list[str] = []
+    try:
+        with zipfile.ZipFile(osz_path, "r") as zf:
+            for name in zf.namelist():
+                if not name.lower().endswith(".osu"):
+                    continue
+                text = zf.read(name).decode("utf-8", errors="replace")
+                ver = Path(name).stem
+                for line in text.splitlines():
+                    if line.startswith("Version:"):
+                        ver = line.split(":", 1)[1].strip() or ver
+                        break
+                versions.append(ver)
+    except (zipfile.BadZipFile, OSError):
+        return []
+    return versions
+
+
 def package_osz(
     osu_paths: list[Path],
     audio_path: Path,
@@ -177,11 +201,93 @@ def package_osz(
 ) -> Path:
     """Packages .osu file(s) and audio into a .osz archive ready for osu!."""
     output_osz.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(output_osz, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    tmp_osz = output_osz.with_suffix(".osz.tmp")
+    with zipfile.ZipFile(tmp_osz, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(audio_path, arcname=audio_path.name)
         for osu_file in osu_paths:
             zf.write(osu_file, arcname=osu_file.name)
         for extra in extra_files or []:
             if extra.exists():
                 zf.write(extra, arcname=extra.name)
+    tmp_osz.replace(output_osz)
     return output_osz
+
+
+def _extract_matching_osu_diffs(
+    existing_osz: Path,
+    audio_path: Path,
+    dest_dir: Path,
+) -> tuple[list[Path], set[str], set[str]]:
+    """Extracts existing .osu files when existing_osz matches audio_path (same song)."""
+    if not existing_osz.is_file() or not audio_path.is_file():
+        return [], set(), set()
+    try:
+        audio_size = audio_path.stat().st_size
+        with zipfile.ZipFile(existing_osz, "r") as zf:
+            infos = {info.filename: info for info in zf.infolist()}
+            audio_info = infos.get(audio_path.name)
+            if audio_info is None or audio_info.file_size != audio_size:
+                return [], set(), set()
+
+            kept_paths: list[Path] = []
+            used_versions: set[str] = set()
+            used_names: set[str] = set()
+            for info in zf.infolist():
+                name = info.filename
+                if not name.lower().endswith(".osu"):
+                    continue
+                raw = zf.read(name)
+                text = raw.decode("utf-8", errors="replace")
+                for line in text.splitlines():
+                    if line.startswith("Version:"):
+                        ver = line.split(":", 1)[1].strip()
+                        if ver:
+                            used_versions.add(ver.lower())
+                        break
+                safe_base = Path(name).name
+                out_file = dest_dir / safe_base
+                out_file.write_bytes(raw)
+                kept_paths.append(out_file)
+                used_names.add(safe_base.lower())
+            return kept_paths, used_versions, used_names
+    except (zipfile.BadZipFile, OSError):
+        return [], set(), set()
+
+
+def package_or_merge_osz(
+    beatmap: BeatmapData,
+    audio_path: Path,
+    out_osz: Path,
+    osu_stem: str | None = None,
+    merge_existing: bool = False,
+) -> Path:
+    """Writes beatmap .osu and packages it into out_osz, optionally merging same-song diffs."""
+    stem = osu_stem or beatmap.metadata.get("Title") or audio_path.stem
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        kept_paths: list[Path] = []
+        used_versions: set[str] = set()
+        used_names: set[str] = set()
+        if merge_existing:
+            kept_paths, used_versions, used_names = _extract_matching_osu_diffs(
+                out_osz, audio_path, tmp_dir
+            )
+
+        base_ver = (beatmap.metadata.get("Version") or "AI-Jack").strip()
+        unique_ver = base_ver
+        suffix = 2
+        while unique_ver.lower() in used_versions:
+            unique_ver = f"{base_ver} #{suffix}"
+            suffix += 1
+        beatmap.metadata["Version"] = unique_ver
+
+        base_name = sanitize_filename(f"{stem} [{unique_ver}]") or "AI_Jack"
+        osu_name = f"{base_name}.osu"
+        name_idx = 2
+        while osu_name.lower() in used_names:
+            osu_name = f"{base_name}_{name_idx}.osu"
+            name_idx += 1
+
+        osu_path = tmp_dir / osu_name
+        write_osu_file(beatmap, osu_path)
+        return package_osz([*kept_paths, osu_path], audio_path, out_osz)

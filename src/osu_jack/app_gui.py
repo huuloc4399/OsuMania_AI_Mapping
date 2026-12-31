@@ -17,6 +17,7 @@ import yaml
 
 from osu_jack.audio.beat_tracker import DEFAULT_TIMING_ANLYZ_EXE, estimate_bpm_and_offset
 from osu_jack.osu_io.lazer import sanitize_filename
+from osu_jack.osu_io.writer import list_osz_difficulties
 
 APP_STATE_PATH = Path("outputs/.app_state.json")
 AUDIO_FILETYPES = [
@@ -169,7 +170,10 @@ class JackMapperApp(tk.Tk):
         self.var_temp = tk.DoubleVar(value=0.55)
         self.var_onset = tk.DoubleVar(value=0.42)
         self.var_seed = tk.StringVar(value="")
+        self.var_diff_name = tk.StringVar(value="")
+        self.var_merge_same_song = tk.BooleanVar(value=True)
         self.var_out_osz = tk.StringVar(value="")
+        self.var_osz_diffs = tk.StringVar(value="Diff trong .osz: (chưa tạo)")
         self.var_status = tk.StringVar(value="Sẵn sàng.")
         self.var_env_banner = tk.StringVar(value="")
 
@@ -242,16 +246,36 @@ class JackMapperApp(tk.Tk):
         self._add_scale_row(cfg_box, 1, 0, "Temperature:", self.var_temp, 0.25, 0.95, 0.05)
         self._add_scale_row(cfg_box, 1, 2, "Onset Thresh:", self.var_onset, 0.25, 0.65, 0.02)
 
-        ttk.Label(cfg_box, text="Seed (tuỳ chọn):").grid(row=2, column=0, sticky=tk.W, pady=4)
-        ttk.Entry(cfg_box, textvariable=self.var_seed, width=14).grid(
-            row=2, column=1, sticky=tk.W, padx=6, pady=4
+        ttk.Label(cfg_box, text="Tên diff (tuỳ chọn):").grid(row=2, column=0, sticky=tk.W, pady=4)
+        ttk.Entry(cfg_box, textvariable=self.var_diff_name).grid(
+            row=2, column=1, sticky=tk.EW, padx=(6, 12), pady=4
         )
+        ttk.Label(cfg_box, text="Seed (tuỳ chọn):").grid(row=2, column=2, sticky=tk.W, pady=4)
+        ttk.Entry(cfg_box, textvariable=self.var_seed, width=14).grid(
+            row=2, column=3, sticky=tk.W, padx=(6, 0), pady=4
+        )
+
         ttk.Label(cfg_box, text="File xuất (.osz):").grid(row=3, column=0, sticky=tk.W, pady=4)
         ttk.Entry(cfg_box, textvariable=self.var_out_osz).grid(
             row=3, column=1, columnspan=2, sticky=tk.EW, padx=(6, 6), pady=4
         )
-        ttk.Button(cfg_box, text="Lưu thành...", command=self._browse_out_osz).grid(
-            row=3, column=3, sticky=tk.E, pady=4
+        out_btns = ttk.Frame(cfg_box)
+        out_btns.grid(row=3, column=3, sticky=tk.E, pady=4)
+        ttk.Button(out_btns, text="Lưu thành...", command=self._browse_out_osz).pack(side=tk.LEFT)
+        ttk.Button(out_btns, text="Làm mới", command=self._on_reset_osz).pack(
+            side=tk.LEFT, padx=(4, 0)
+        )
+
+        merge_row = ttk.Frame(cfg_box)
+        merge_row.grid(row=4, column=0, columnspan=4, sticky=tk.EW, pady=(2, 0))
+        ttk.Checkbutton(
+            merge_row,
+            text="Gộp nhiều diff cùng bài vào chung 1 file .osz (dễ so sánh & tránh trùng bài)",
+            variable=self.var_merge_same_song,
+            command=self._on_toggle_merge,
+        ).pack(side=tk.LEFT)
+        ttk.Label(cfg_box, textvariable=self.var_osz_diffs, foreground="#444d56").grid(
+            row=5, column=0, columnspan=4, sticky=tk.W, pady=(4, 0)
         )
 
         # 4. Actions & Progress
@@ -390,8 +414,48 @@ class JackMapperApp(tk.Tk):
 
     def _update_default_out_osz(self, audio_path: Path) -> None:
         safe = sanitize_filename(audio_path.stem) or "generated"
-        out_path = Path("outputs") / f"{safe}_AI_Jack_SR{self.var_sr.get():.1f}.osz"
+        if self.var_merge_same_song.get():
+            out_path = Path("outputs") / f"{safe}_AI_Jack.osz"
+        else:
+            out_path = Path("outputs") / f"{safe}_AI_Jack_SR{self.var_sr.get():.1f}.osz"
         self.var_out_osz.set(str(out_path))
+        self._refresh_osz_diff_preview(out_path)
+
+    def _refresh_osz_diff_preview(self, osz_path: Path | None = None) -> None:
+        raw = str(osz_path) if osz_path is not None else self.var_out_osz.get().strip()
+        if not raw:
+            self.var_osz_diffs.set("Diff trong .osz: (chưa chọn file)")
+            return
+        p = Path(raw)
+        diffs = list_osz_difficulties(p)
+        if diffs:
+            self._last_generated_osz = p
+            self.btn_open_osu.configure(state=tk.NORMAL)
+            shown = ", ".join(diffs[:6]) + (f" (+{len(diffs) - 6})" if len(diffs) > 6 else "")
+            self.var_osz_diffs.set(f"Diff hiện có trong .osz ({len(diffs)}): {shown}")
+        elif p.exists():
+            self.var_osz_diffs.set("File .osz hiện tại không đọc được diff nào.")
+        else:
+            self.var_osz_diffs.set("Diff hiện có trong .osz (0): sẽ tạo mới khi bấm Tạo Beatmap.")
+
+    def _on_toggle_merge(self) -> None:
+        audio_raw = self.var_audio.get().strip()
+        if audio_raw:
+            self._update_default_out_osz(Path(audio_raw))
+
+    def _on_reset_osz(self) -> None:
+        raw = self.var_out_osz.get().strip()
+        if not raw:
+            return
+        p = Path(raw)
+        if not p.exists():
+            messagebox.showinfo("Thông báo", "Chưa có file .osz cũ để xóa.")
+            return
+        if messagebox.askyesno("Xác nhận làm mới", f"Xóa file .osz hiện tại để tạo bộ diff mới?\n{p}"):
+            p.unlink(missing_ok=True)
+            self._refresh_osz_diff_preview(p)
+            self.btn_open_osu.configure(state=tk.DISABLED)
+            self._append_log(f"[Reset] Đã xóa file .osz cũ: {p}")
 
     def _browse_out_osz(self) -> None:
         path = filedialog.asksaveasfilename(
@@ -402,6 +466,7 @@ class JackMapperApp(tk.Tk):
         )
         if path:
             self.var_out_osz.set(path)
+            self._refresh_osz_diff_preview(Path(path))
 
     def _parse_optional_float(self, raw: str, label: str) -> float | None:
         txt = raw.strip()
@@ -492,12 +557,16 @@ class JackMapperApp(tk.Tk):
             out_raw = self.var_out_osz.get().strip()
         out_osz = Path(out_raw)
 
+        custom_ver = self.var_diff_name.get().strip()
+        auto_ver = f"AI-Jack SR{float(self.var_sr.get()):.1f} J{round(float(self.var_jack.get()) * 100)}%"
         params = {
             "m1_path": m1_path,
             "m2_path": m2_path,
             "audio_path": audio_path,
             "title": self.var_title.get().strip() or audio_path.stem,
             "artist": self.var_artist.get().strip() or "AI Generated",
+            "version": custom_ver or auto_ver,
+            "merge_existing": bool(self.var_merge_same_song.get()),
             "manual_bpm": manual_bpm,
             "manual_off": manual_off,
             "sr": float(self.var_sr.get()),
@@ -613,15 +682,24 @@ class JackMapperApp(tk.Tk):
                 phrase_tail_keep_steps=int(post_cfg.get("phrase_tail_keep_steps", 8)),
                 title=p["title"],
                 artist=p["artist"],
-                version=f"AI-Jack-SR{p['sr']:.1f}",
+                version=p["version"],
                 seed=p["seed"],
             )
 
             self._msg_queue.put(("log", f"[4/4] Đang đóng gói .osz -> {p['out_osz']}"))
-            export_generation_to_osz(res, audio_path=p["audio_path"], out_osz=p["out_osz"], osu_stem=p["title"])
+            export_generation_to_osz(
+                res,
+                audio_path=p["audio_path"],
+                out_osz=p["out_osz"],
+                osu_stem=p["title"],
+                merge_existing=p["merge_existing"],
+            )
 
+            all_diffs = list_osz_difficulties(p["out_osz"])
             summary = {
                 "out_osz": str(p["out_osz"]),
+                "diff_version": res.beatmap.metadata.get("Version", p["version"]),
+                "all_diffs": all_diffs,
                 "bpm": round(bpm, 3),
                 "offset_ms": round(offset_ms, 2),
                 "total_notes": len(res.playability.notes),
@@ -661,13 +739,15 @@ class JackMapperApp(tk.Tk):
                 s = payload
                 self._last_generated_osz = Path(s["out_osz"])
                 self.btn_open_osu.configure(state=tk.NORMAL)
+                self._refresh_osz_diff_preview(self._last_generated_osz)
                 self._append_log(
-                    f"Hoàn tất! Đã lưu: {s['out_osz']}\n"
+                    f"Hoàn tất diff [{s['diff_version']}]! Tổng số diff trong .osz: {len(s['all_diffs'])}\n"
+                    f"  - File: {s['out_osz']}\n"
                     f"  - Tổng notes: {s['total_notes']} | Jack: {s['jack_ratio']:.1%} | Kiai: {s['kiai_ratio']:.1%}\n"
                     f"  - Single: {s['single']}, Jump: {s['jump']}, Hand: {s['hand']}, Quad: {s['quad']}\n"
                     f"  - Min col interval: {s['min_col_ms']} ms | Left ratio: {s['left_ratio']} | Max anchor: {s['max_anchor']}\n"
                 )
-                self._set_busy(False, "Tạo beatmap thành công!")
+                self._set_busy(False, f"Đã thêm diff [{s['diff_version']}]!")
             elif kind == "error":
                 self._append_log(f"[ERROR] {payload}")
                 self._set_busy(False, "Có lỗi xảy ra.")
@@ -697,6 +777,8 @@ class JackMapperApp(tk.Tk):
             self.var_temp.set(float(st["temp"]))
         if "onset" in st:
             self.var_onset.set(float(st["onset"]))
+        if "merge" in st:
+            self.var_merge_same_song.set(bool(st["merge"]))
 
     def _save_current_state(self) -> None:
         save_app_state(
@@ -707,6 +789,7 @@ class JackMapperApp(tk.Tk):
                 "jack": float(self.var_jack.get()),
                 "temp": float(self.var_temp.get()),
                 "onset": float(self.var_onset.get()),
+                "merge": bool(self.var_merge_same_song.get()),
             }
         )
 

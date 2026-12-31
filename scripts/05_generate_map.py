@@ -43,7 +43,13 @@ def main() -> None:
     parser.add_argument("--no-timing-anlyz", action="store_true")
     parser.add_argument("--title", type=str, default=None)
     parser.add_argument("--artist", type=str, default=None)
+    parser.add_argument("--version", type=str, default=None, help="Difficulty Version name.")
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument(
+        "--merge-diff",
+        action="store_true",
+        help="Append as a new difficulty into existing --out-osz if it uses the same audio.",
+    )
 
     # Mode B: Fast generation from cached test split
     parser.add_argument("--manifest", type=Path, default=None)
@@ -133,11 +139,21 @@ def main() -> None:
         phrase_tail_keep_steps=int(post_cfg.get("phrase_tail_keep_steps", 8)),
         title=title,
         artist=artist,
-        version=f"AI-Jack-SR{args.star_rating:.1f}",
+        version=(
+            args.version.strip()
+            if args.version and args.version.strip()
+            else f"AI-Jack-SR{args.star_rating:.1f}"
+        ),
         seed=args.seed,
     )
 
-    export_generation_to_osz(res, audio_path=audio_path, out_osz=args.out_osz, osu_stem=title)
+    export_generation_to_osz(
+        res,
+        audio_path=audio_path,
+        out_osz=args.out_osz,
+        osu_stem=title,
+        merge_existing=args.merge_diff,
+    )
 
     summary = {
         "out_osz": str(args.out_osz),

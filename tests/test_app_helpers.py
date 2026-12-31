@@ -10,6 +10,11 @@ from osu_jack.app_gui import (
     load_app_state,
     save_app_state,
 )
+from osu_jack.osu_io.writer import (
+    build_mania_4k_beatmap,
+    list_osz_difficulties,
+    package_or_merge_osz,
+)
 
 
 def test_find_default_checkpoint_picks_first_existing(tmp_path: Path, monkeypatch) -> None:
@@ -40,3 +45,30 @@ def test_detect_runtime_capabilities_timing_anlyz_requires_bass_dll(tmp_path: Pa
     exe.write_bytes(b"")
     caps_no_dll = detect_runtime_capabilities(timing_exe=exe)
     assert caps_no_dll.timing_anlyz_ready is False
+
+
+def test_package_or_merge_osz_groups_same_song_diffs_and_dedupes_version(tmp_path: Path) -> None:
+    audio = tmp_path / "song.mp3"
+    audio.write_bytes(b"fake-mp3-data-12345")
+    out_osz = tmp_path / "song_AI_Jack.osz"
+
+    bm1 = build_mania_4k_beatmap([(500, 0), (700, 1)], "song.mp3", bpm=150.0, version="SR6.5 J55%")
+    package_or_merge_osz(bm1, audio, out_osz, osu_stem="Song", merge_existing=True)
+
+    # Same base version should auto-suffix #2 and keep both diffs inside the same .osz
+    bm2 = build_mania_4k_beatmap([(500, 2), (700, 3)], "song.mp3", bpm=150.0, version="SR6.5 J55%")
+    package_or_merge_osz(bm2, audio, out_osz, osu_stem="Song", merge_existing=True)
+
+    # Different version name also merges cleanly
+    bm3 = build_mania_4k_beatmap([(500, 0), (500, 3)], "song.mp3", bpm=150.0, version="SR7.2 J70%")
+    package_or_merge_osz(bm3, audio, out_osz, osu_stem="Song", merge_existing=True)
+
+    assert list_osz_difficulties(out_osz) == ["SR6.5 J55%", "SR6.5 J55% #2", "SR7.2 J70%"]
+
+    # Switching to a different audio file must not keep stale charts from the previous song
+    other_audio = tmp_path / "other.mp3"
+    other_audio.write_bytes(b"different-audio")
+    bm4 = build_mania_4k_beatmap([(400, 1)], "other.mp3", bpm=160.0, version="OtherDiff")
+    package_or_merge_osz(bm4, other_audio, out_osz, osu_stem="Other", merge_existing=True)
+    assert list_osz_difficulties(out_osz) == ["OtherDiff"]
+
