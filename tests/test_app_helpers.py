@@ -72,3 +72,31 @@ def test_package_or_merge_osz_groups_same_song_diffs_and_dedupes_version(tmp_pat
     package_or_merge_osz(bm4, other_audio, out_osz, osu_stem="Other", merge_existing=True)
     assert list_osz_difficulties(out_osz) == ["OtherDiff"]
 
+
+def test_select_audio_file_resets_previous_song_timing(tmp_path: Path, monkeypatch) -> None:
+    from osu_jack.app_gui import JackMapperApp
+
+    monkeypatch.chdir(tmp_path)
+    s1 = tmp_path / "song_one.mp3"
+    s2 = tmp_path / "song_two.mp3"
+    s1.write_bytes(b"1")
+    s2.write_bytes(b"2")
+
+    app = JackMapperApp(tmp_path)
+    try:
+        app.select_audio_file(s1)
+        app.var_bpm.set("150.000")
+        app.var_offset.set("12.0")
+        app.var_diff_name.set("Custom1")
+        assert app.var_title.get() == "song_one"
+
+        # Switching to a second song must clear the previous song's BPM, Offset, Title & Diff
+        app.select_audio_file(s2)
+        assert app.var_title.get() == "song_two"
+        assert app.var_bpm.get() == ""
+        assert app.var_offset.get() == ""
+        assert app.var_diff_name.get() == ""
+    finally:
+        app.destroy()
+
+

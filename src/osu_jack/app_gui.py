@@ -131,6 +131,7 @@ class JackMapperApp(tk.Tk):
         self._loaded_m2: Any = None
         self._audio_window: int = 3
         self._separator: Any = None
+        self._active_audio_key: str | None = None
         self._stems_cache_key: str | None = None
         self._stems_cache: Any = None
 
@@ -404,13 +405,23 @@ class JackMapperApp(tk.Tk):
         path = filedialog.askopenfilename(title="Chọn file nhạc", filetypes=AUDIO_FILETYPES)
         if not path:
             return
-        p = Path(path)
-        self.var_audio.set(str(p))
-        if not self.var_title.get().strip():
-            self.var_title.set(p.stem)
-        self._update_default_out_osz(p)
-        self._stems_cache_key = None
-        self._stems_cache = None
+        self.select_audio_file(Path(path))
+
+    def select_audio_file(self, audio_path: Path) -> None:
+        """Selects an audio file and clears song-specific timing/title/cache if changed."""
+        resolved = str(audio_path.resolve())
+        self.var_audio.set(str(audio_path))
+        if resolved != self._active_audio_key:
+            self._active_audio_key = resolved
+            self.var_title.set(audio_path.stem)
+            self.var_bpm.set("")
+            self.var_offset.set("")
+            self.var_diff_name.set("")
+            self._stems_cache_key = None
+            self._stems_cache = None
+            self._last_generated_osz = None
+            self.btn_open_osu.configure(state=tk.DISABLED)
+        self._update_default_out_osz(audio_path)
 
     def _update_default_out_osz(self, audio_path: Path) -> None:
         safe = sanitize_filename(audio_path.stem) or "generated"
@@ -484,14 +495,9 @@ class JackMapperApp(tk.Tk):
         if not audio_raw or not Path(audio_raw).exists():
             messagebox.showwarning("Thiếu file nhạc", "Vui lòng chọn file nhạc hợp lệ trước.")
             return
-        try:
-            manual_bpm = self._parse_optional_float(self.var_bpm.get(), "BPM")
-            if manual_bpm is not None and manual_bpm <= 0:
-                manual_bpm = None
-        except ValueError as exc:
-            messagebox.showerror("Giá trị không hợp lệ", str(exc))
-            return
+        self.select_audio_file(Path(audio_raw))
 
+        # Always force a fresh BPM/Offset scan from the current audio file
         self._set_busy(True, "Đang dò BPM & Offset...")
         self._append_log(f"[Timing] Đang phân tích {Path(audio_raw).name}...")
 
@@ -499,7 +505,7 @@ class JackMapperApp(tk.Tk):
             try:
                 bpm, off = estimate_bpm_and_offset(
                     Path(audio_raw),
-                    manual_bpm=manual_bpm,
+                    manual_bpm=None,
                     manual_offset_ms=None,
                     use_timing_anlyz=True,
                 )
