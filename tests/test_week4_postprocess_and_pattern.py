@@ -185,3 +185,39 @@ def test_detect_kiai_sections_sustained_and_bridges_gaps() -> None:
     )
     assert not np.any(kiai[20:40])
     assert np.all(kiai[80:260])
+
+
+def test_enforce_playability_converts_split_jump_trill_to_two_hand_trill() -> None:
+    # Split-finger jump trill (1&3 <-> 2&4 = 0b0101 <-> 0b1010) at 100ms
+    events = [(1000 + i * 100, 0b0101 if i % 2 == 0 else 0b1010) for i in range(6)]
+    report = enforce_playability(events, cfg=PlayabilityConfig(min_same_col_ms=75.0))
+
+    # Should become alternating two-hand jump trill: (1&2 = 0b0011) <-> (3&4 = 0b1100)
+    by_t: dict[int, int] = {}
+    for t, col in report.notes:
+        by_t[t] = by_t.get(t, 0) | (1 << col)
+    states = [by_t[1000 + i * 100] for i in range(6)]
+    assert set(states) == {0b0011, 0b1100}
+    assert all(states[i] != states[i - 1] for i in range(1, len(states)))
+    assert report.min_col_interval_ms >= 75.0
+
+
+def test_enforce_playability_converts_single_trill_to_stair_and_keeps_jacks() -> None:
+    # Single-note cross-hand trill (1-3-1-3 = col 0 <-> col 2) followed by a genuine chordjack
+    trill = [(1000 + i * 80, 0b0001 if i % 2 == 0 else 0b0100) for i in range(6)]
+    chordjack = [(2000 + i * 120, 0b0011 if i < 2 else 0b1010) for i in range(4)]
+    report = enforce_playability(trill + chordjack, cfg=PlayabilityConfig(min_same_col_ms=75.0))
+
+    by_t: dict[int, int] = {}
+    for t, col in report.notes:
+        by_t[t] = by_t.get(t, 0) | (1 << col)
+
+    # First 6 notes form a 4K stair visiting all 4 columns smoothly
+    stair_cols = [next(c for c in range(4) if (by_t[1000 + i * 80] >> c) & 1) for i in range(6)]
+    assert len(set(stair_cols[:4])) == 4
+    assert all(((stair_cols[i] - stair_cols[i - 1]) % 4) in (1, 3) for i in range(1, 6))
+
+    # Genuine chordjack at 2000ms+ retains repeated column jack (0b0011 -> 0b0011)
+    assert by_t[2000] == 0b0011
+    assert by_t[2120] == 0b0011
+

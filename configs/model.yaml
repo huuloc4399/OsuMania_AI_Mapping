@@ -57,6 +57,8 @@ postprocess:
   min_same_col_ms: 75.0      # Ngưỡng tối thiểu giữa 2 nốt cùng cột (70-80ms theo đề xuất)
   max_hand_imbalance: 0.68   # Cân bằng thao tác tay trái/phải
   max_anchor_len: 6          # Giới hạn độ dài anchor liên tiếp trên 1 cột
+  refine_trills: true        # Chuyển trill 2 ngón (1&3<->2&4) thành trill 2 tay (1&2<->3&4) hoặc stair
+  trill_max_dt_ms: 190.0     # Ngưỡng bước thời gian tối đa để nhận diện đoạn trill nhanh
   onset_threshold: 0.42      # Ngưỡng nhận nốt ở map >=6* (tránh trống đoạn vô lý)
   temperature: 0.55          # Giảm độ ngẫu nhiên để pattern bám bài hát & nhất quán hơn
   top_k: 3
