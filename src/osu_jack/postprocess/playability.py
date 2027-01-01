@@ -19,7 +19,7 @@ class PlayabilityConfig:
     max_hand_imbalance: float = 0.68
     max_anchor_len: int = 6
     refine_trills: bool = True
-    trill_max_dt_ms: float = 190.0
+    trill_max_dt_ms: float = 145.0
 
     @classmethod
     def from_dict(cls, cfg: dict) -> PlayabilityConfig:
@@ -108,18 +108,54 @@ def _build_stair_candidates(length: int, start_col: int, prefer_desc: bool) -> l
     return [[1 << c for c in seq] for seq in seq_lists]
 
 
+def _is_awkward_single_trill(cols: list[int]) -> bool:
+    """Returns True only for genuine 2-col or cross-hand split single trills (not stairs/jacks)."""
+    if len(cols) < 4 or _is_smooth_4k_stair(cols):
+        return False
+    if len(set(cols)) == 2:
+        return True
+    return all((cols[i] < 2) != (cols[i - 1] < 2) for i in range(1, len(cols)))
+
+
+def _match_strict_split_jump_trill(rows: list[tuple[int, int]], start: int, trill_max_dt_ms: float) -> int:
+    """Finds end index of a strict >=4-row oscillating split-jump trill (A<->B), else -1."""
+    n = len(rows)
+    if start + 3 >= n:
+        return -1
+    s0 = rows[start][1]
+    s1 = rows[start + 1][1]
+    if s0 not in _SPLIT_JUMPS or s1 not in _SPLIT_JUMPS or s0 == s1 or (s0 & s1) != 0:
+        return -1
+    if float(rows[start + 1][0]) - float(rows[start][0]) > trill_max_dt_ms:
+        return -1
+
+    end = start + 1
+    while end + 1 < n:
+        t_next, s_next = rows[end + 1]
+        if float(t_next) - float(rows[end][0]) > trill_max_dt_ms:
+            break
+        expected = s0 if ((end + 1 - start) % 2 == 0) else s1
+        if s_next != expected:
+            break
+        end += 1
+    return end if (end - start + 1) >= 4 else -1
+
+
 def refine_trills_and_stairs(
     rows: list[tuple[int, int]],
     min_same_col_ms: float = 75.0,
-    trill_max_dt_ms: float = 190.0,
+    trill_max_dt_ms: float = 145.0,
 ) -> list[tuple[int, int]]:
-    """Rewrites awkward split-finger trills into two-hand trills (1&2<->3&4) or 4K stairs.
+    """Surgically rewrites genuine fast trill runs without altering Jacks or regular chords.
 
-    Preserves all Jack / Chordjack rows (where consecutive rows share any column) and
-    slow sections (> trill_max_dt_ms), modifying only fast non-jack trill runs.
+    - Strict >=4-row oscillating split-jump trills (1&3<->2&4, 1&4<->2&3) become two-hand
+      jump trills (1&2<->3&4).
+    - Strict >=4-row non-jack single trills (1-3-1-3, 1-3-2-4, 1-2-1-2) become 4K stairs.
+    - All Jacks, chordjacks, 2-3 hit chord transitions, and sections > trill_max_dt_ms are
+      left untouched.
     """
     n = len(rows)
-    if n < 3:
+    if n < 4:
         return list(rows)
 
     out = list(rows)
@@ -129,43 +165,48 @@ def refine_trills_and_stairs(
     while idx < n:
         _, s0 = out[idx]
         d = _POPCOUNT[s0]
-        if d not in (1, 2):
-            idx += 1
-            continue
 
-        end = idx
-        while end + 1 < n:
-            t_next, s_next = out[end + 1]
-            dt = float(t_next) - float(out[end][0])
-            if _POPCOUNT[s_next] != d or dt > trill_max_dt_ms or (s_next & out[end][1]) != 0:
-                break
-            end += 1
-
-        run_len = end - idx + 1
-        if d == 2 and run_len >= 3:
-            run_states = [out[k][1] for k in range(idx, end + 1)]
-            if any(s in _SPLIT_JUMPS for s in run_states):
+        if d == 2:
+            trill_end = _match_strict_split_jump_trill(out, idx, trill_max_dt_ms)
+            if trill_end >= 0:
+                run_len = trill_end - idx + 1
                 prev_s = out[idx - 1][1] if idx > 0 else 0
                 pref_first = 1 if (prev_s & _TWO_HAND_JUMPS[0]) != 0 else 0
                 for first_idx in (pref_first, 1 - pref_first):
                     cand = [_TWO_HAND_JUMPS[(first_idx + k) % 2] for k in range(run_len)]
-                    if _run_respects_min_interval(out, idx, end, cand, min_same_col_ms):
+                    if _run_respects_min_interval(out, idx, trill_end, cand, min_same_col_ms):
                         for off, new_s in enumerate(cand):
                             out[idx + off] = (out[idx + off][0], new_s)
                         break
+                idx = trill_end + 1
+                continue
+            idx += 1
+            continue
 
-        elif d == 1 and run_len >= 4:
-            cols = [_state_to_cols(out[k][1])[0] for k in range(idx, end + 1)]
-            if not _is_smooth_4k_stair(cols):
-                prefer_desc = (stair_toggle % 2) == 1
-                for cand in _build_stair_candidates(run_len, cols[0], prefer_desc=prefer_desc):
-                    if _run_respects_min_interval(out, idx, end, cand, min_same_col_ms):
-                        for off, new_s in enumerate(cand):
-                            out[idx + off] = (out[idx + off][0], new_s)
-                        stair_toggle += 1
-                        break
+        if d == 1:
+            end = idx
+            while end + 1 < n:
+                t_next, s_next = out[end + 1]
+                dt = float(t_next) - float(out[end][0])
+                if _POPCOUNT[s_next] != 1 or dt > trill_max_dt_ms or (s_next & out[end][1]) != 0:
+                    break
+                end += 1
 
-        idx = end + 1
+            run_len = end - idx + 1
+            if run_len >= 4:
+                cols = [_state_to_cols(out[k][1])[0] for k in range(idx, end + 1)]
+                if _is_awkward_single_trill(cols):
+                    prefer_desc = (stair_toggle % 2) == 1
+                    for cand in _build_stair_candidates(run_len, cols[0], prefer_desc=prefer_desc):
+                        if _run_respects_min_interval(out, idx, end, cand, min_same_col_ms):
+                            for off, new_s in enumerate(cand):
+                                out[idx + off] = (out[idx + off][0], new_s)
+                            stair_toggle += 1
+                            break
+            idx = end + 1
+            continue
+
+        idx += 1
 
     return out
 
@@ -193,8 +234,6 @@ def enforce_playability(
     raw_nonempty: list[tuple[int, int]] = []
     chosen_rows: list[tuple[int, int]] = []
     dropped_notes = 0
-    prev_chosen_t = -1e9
-    prev_chosen_s = 0
 
     for row_idx, (t_ms, raw_state) in enumerate(events):
         raw_state = int(raw_state) & 15
@@ -233,7 +272,6 @@ def enforce_playability(
         total_so_far = left_count + right_count
         best_state = cands[0]
         best_score = -1e18
-        dt_prev_row = float(t_ms) - prev_chosen_t
 
         for s in cands:
             if state_probs is not None and row_idx < len(state_probs):
@@ -242,18 +280,6 @@ def enforce_playability(
                 overlap = _POPCOUNT[s & raw_state]
                 diff = _POPCOUNT[s ^ raw_state]
                 base_score = 2.0 * overlap - 0.5 * diff
-
-            # Favor two-hand alternating jumps (1&2 <-> 3&4) over split jumps during fast trills
-            if (
-                desired_density == 2
-                and prev_chosen_s > 0
-                and dt_prev_row <= cfg.trill_max_dt_ms
-                and (s & prev_chosen_s) == 0
-            ):
-                if s in _TWO_HAND_JUMPS:
-                    base_score += 0.35
-                elif s in _SPLIT_JUMPS:
-                    base_score -= 0.35
 
             # Hand balance penalty after enough notes accumulate
             add_left = _POPCOUNT[s & 0b0011]
@@ -272,8 +298,6 @@ def enforce_playability(
                 best_state = s
 
         chosen_rows.append((int(t_ms), best_state))
-        prev_chosen_t = float(t_ms)
-        prev_chosen_s = best_state
 
         for col in range(4):
             if (best_state >> col) & 1:

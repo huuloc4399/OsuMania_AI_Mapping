@@ -188,15 +188,26 @@ def test_detect_kiai_sections_sustained_and_bridges_gaps() -> None:
 
 
 def test_enforce_playability_converts_split_jump_trill_to_two_hand_trill() -> None:
-    # Split-finger jump trill (1&3 <-> 2&4 = 0b0101 <-> 0b1010) at 100ms
-    events = [(1000 + i * 100, 0b0101 if i % 2 == 0 else 0b1010) for i in range(6)]
-    report = enforce_playability(events, cfg=PlayabilityConfig(min_same_col_ms=75.0))
+    # Strict >=4-row split-finger jump trill (1&3 <-> 2&4) at 100ms converts to 1&2 <-> 3&4,
+    # while double-jacks and 3-hit chord transitions remain untouched!
+    double_jacks = [(1000, 0b0101), (1120, 0b0101), (1240, 0b1010), (1360, 0b1010)]
+    short_non_trill = [(1600, 0b0101), (1700, 0b1010), (1800, 0b1001)]
+    strict_trill = [(2000 + i * 100, 0b0101 if i % 2 == 0 else 0b1010) for i in range(6)]
+    report = enforce_playability(
+        double_jacks + short_non_trill + strict_trill,
+        cfg=PlayabilityConfig(min_same_col_ms=75.0),
+    )
 
-    # Should become alternating two-hand jump trill: (1&2 = 0b0011) <-> (3&4 = 0b1100)
     by_t: dict[int, int] = {}
     for t, col in report.notes:
         by_t[t] = by_t.get(t, 0) | (1 << col)
-    states = [by_t[1000 + i * 100] for i in range(6)]
+
+    # Double-jacks & 3-hit transition remain exact
+    assert [by_t[t] for t, _ in double_jacks] == [0b0101, 0b0101, 0b1010, 0b1010]
+    assert [by_t[t] for t, _ in short_non_trill] == [0b0101, 0b1010, 0b1001]
+
+    # Strict 6-row split-jump trill becomes two-hand jump trill (1&2 <-> 3&4)
+    states = [by_t[2000 + i * 100] for i in range(6)]
     assert set(states) == {0b0011, 0b1100}
     assert all(states[i] != states[i - 1] for i in range(1, len(states)))
     assert report.min_col_interval_ms >= 75.0
